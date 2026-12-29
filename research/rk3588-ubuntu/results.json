@@ -1,0 +1,99 @@
+{
+  "environment": "offline simulated inputs, no real hardware",
+  "pyserial": "3.5",
+  "inventory": {
+    "matched_fixture_ids": [
+      "radxa,rock-5b",
+      "rockchip,rk3588-evb1-v10",
+      "rockchip,rk3576-evb1-v10",
+      "armsom,sige5",
+      "radxa,zero-3w",
+      "pine64,quartz64-a",
+      "xunlong,orangepi-zero3",
+      "xunlong,orangepi-zero2w"
+    ],
+    "empty_tree": "unknown",
+    "synthetic_fiq": {
+      "stdout_path": null,
+      "alias_target": null,
+      "kernel_console_args": [
+        "ttyFIQ0",
+        "tty0"
+      ],
+      "active": [
+        "tty0",
+        "ttyFIQ0"
+      ],
+      "fiq_serial_id": 2,
+      "fiq_status": "okay"
+    }
+  },
+  "uart": [
+    {
+      "scenario": "clean",
+      "scope": "software_loop_only",
+      "requested": 10000,
+      "sent": 10000,
+      "received": 10000,
+      "mismatches": 0,
+      "timeouts": 0,
+      "first_anomaly": null,
+      "count_only_would_pass": true,
+      "verdict": "PASS"
+    },
+    {
+      "scenario": "flip",
+      "scope": "software_loop_only",
+      "requested": 10000,
+      "sent": 10000,
+      "received": 10000,
+      "mismatches": 1,
+      "timeouts": 0,
+      "first_anomaly": {
+        "frame": 73,
+        "expected": "00000049ffffffb6",
+        "got": "01000049ffffffb6"
+      },
+      "count_only_would_pass": true,
+      "verdict": "FAIL"
+    },
+    {
+      "scenario": "drop",
+      "scope": "software_loop_only",
+      "requested": 10000,
+      "sent": 10000,
+      "received": 9999,
+      "mismatches": 0,
+      "timeouts": 1,
+      "first_anomaly": {
+        "frame": 73,
+        "expected": "00000049ffffffb6",
+        "got": ""
+      },
+      "count_only_would_pass": false,
+      "verdict": "FAIL"
+    },
+    {
+      "scenario": "missing_fixture",
+      "scope": "software_loop_only",
+      "requested": 10000,
+      "sent": 0,
+      "received": 0,
+      "mismatches": 0,
+      "timeouts": 0,
+      "first_anomaly": null,
+      "verdict": "BLOCKED"
+    },
+    {
+      "scenario": "console_reserved",
+      "scope": "software_loop_only",
+      "requested": 10000,
+      "sent": 0,
+      "received": 0,
+      "mismatches": 0,
+      "timeouts": 0,
+      "first_anomaly": null,
+      "verdict": "BLOCKED"
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+[
+  {
+    "model": "Radxa ROCK 5B",
+    "compatible": [
+      "radxa,rock-5b",
+      "rockchip,rk3588"
+    ],
+    "stdout_path": "serial2:1500000n8",
+    "sources": [
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/rockchip/rk3588-rock-5b.dts",
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/rockchip/rk3588-rock-5b.dtsi",
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/rockchip/rk3588-rock-5b-5bp-5t.dtsi"
+    ]
+  },
+  {
+    "model": "Rockchip RK3588 EVB1 V10 Board",
+    "compatible": [
+      "rockchip,rk3588-evb1-v10",
+      "rockchip,rk3588"
+    ],
+    "stdout_path": "serial2:1500000n8",
+    "sources": [
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/rockchip/rk3588-evb1-v10.dts"
+    ]
+  },
+  {
+    "model": "Rockchip RK3576 EVB V10 Board",
+    "compatible": [
+      "rockchip,rk3576-evb1-v10",
+      "rockchip,rk3576"
+    ],
+    "stdout_path": "serial0:1500000n8",
+    "sources": [
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/rockchip/rk3576-evb1-v10.dts"
+    ]
+  },
+  {
+    "model": "ArmSoM Sige5",
+    "compatible": [
+      "armsom,sige5",
+      "rockchip,rk3576"
+    ],
+    "stdout_path": "serial0:1500000n8",
+    "sources": [
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/rockchip/rk3576-armsom-sige5.dts"
+    ]
+  },
+  {
+    "model": "Radxa ZERO 3W",
+    "compatible": [
+      "radxa,zero-3w",
+      "rockchip,rk3566"
+    ],
+    "stdout_path": "serial2:1500000n8",
+    "sources": [
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/rockchip/rk3566-radxa-zero-3w.dts",
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/rockchip/rk3566-radxa-zero-3.dtsi"
+    ]
+  },
+  {
+    "model": "Pine64 Quartz64 Model A",
+    "compatible": [
+      "pine64,quartz64-a",
+      "rockchip,rk3566"
+    ],
+    "stdout_path": "serial2:1500000n8",
+    "sources": [
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/rockchip/rk3566-quartz64-a.dts"
+    ]
+  },
+  {
+    "model": "OrangePi Zero3",
+    "compatible": [
+      "xunlong,orangepi-zero3",
+      "allwinner,sun50i-h618"
+    ],
+    "stdout_path": "serial0:115200n8",
+    "sources": [
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/allwinner/sun50i-h618-orangepi-zero3.dts",
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero.dtsi"
+    ]
+  },
+  {
+    "model": "OrangePi Zero 2W",
+    "compatible": [
+      "xunlong,orangepi-zero2w",
+      "allwinner,sun50i-h618"
+    ],
+    "stdout_path": "serial0:115200n8",
+    "sources": [
+      "https://raw.githubusercontent.com/torvalds/linux/v6.18/arch/arm64/boot/dts/allwinner/sun50i-h618-orangepi-zero2w.dts"
+    ]
+  }
+]

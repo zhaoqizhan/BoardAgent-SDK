@@ -1,0 +1,38 @@
+{
+  "scope": "offline stdio, no LLM, no hardware",
+  "mcp_version": "1.30.0",
+  "protocol": "2025-11-25",
+  "tools": [
+    "replay_inventory",
+    "replay_uart"
+  ],
+  "inventory_matches_local": true,
+  "scenario_results": {
+    "clean": {
+      "mcp_error": false,
+      "verdict": "PASS",
+      "matches_local": true
+    },
+    "flip": {
+      "mcp_error": false,
+      "verdict": "FAIL",
+      "matches_local": true
+    },
+    "drop": {
+      "mcp_error": false,
+      "verdict": "FAIL",
+      "matches_local": true
+    },
+    "missing_fixture": {
+      "mcp_error": false,
+      "verdict": "BLOCKED",
+      "matches_local": true
+    },
+    "console_reserved": {
+      "mcp_error": false,
+      "verdict": "BLOCKED",
+      "matches_local": true
+    }
+  },
+  "invalid_argument_rejected": true
+}
