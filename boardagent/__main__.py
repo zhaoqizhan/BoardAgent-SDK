@@ -1,0 +1,90 @@
+"""Run with python -m boardagent."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+from .core import check_usb, scan
+from .demo import demo
+from .reports import load_scan, render, save
+from .uart import uart
+from .stability import stability
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="boardagent", description="嵌入式 Linux 板卡识别与回归")
+    cli.add_argument("--out", type=Path, default=Path("runs"), help="结果根目录")
+    cli.add_argument("--json", action="store_true", help="打印机器可读结果")
+    commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("demo", help="完全离线的 USB 拔插回放")
+    stable = commands.add_parser("stability", help="板端 USB 枚举重复采样")
+    stable.add_argument("--baseline", type=Path, required=True)
+    stable.add_argument("--board", required=True)
+    stable.add_argument("--count", type=int, default=10)
+    stable.add_argument("--interval", type=float, default=1)
+    for cmd, text in (("scan", "板端或 SSH 只读采集"), ("mcp", "运行 stdio MCP 工具服务"),
+                      ("recheck", "采集并对照已有 USB 基线")):
+        sub = commands.add_parser(cmd, help=text)
+        sub.add_argument("--board", required=True, help="用于区分不同实物的稳定别名")
+        sub.add_argument("--ssh", help="SSH 别名或 user@host，默认本机 Linux")
+        sub.add_argument("--ssh-port", type=int, default=22)
+        if cmd == "recheck":
+            sub.add_argument("--baseline", required=True, type=Path)
+            sub.add_argument("--port", required=True)
+    usb = commands.add_parser("usb", help="比较同一拓扑端口的两份或三份记录")
+    usb.add_argument("--port", required=True, help="如 1-2")
+    usb.add_argument("snapshots", type=Path, nargs="+")
+    loop = commands.add_parser("uart", help="本机串口回环或软件模拟")
+    loop.add_argument("--board", required=True)
+    target = loop.add_mutually_exclusive_group(required=True)
+    target.add_argument("--simulate", action="store_true")
+    target.add_argument("--device", help="仅限已核对的 Linux 本地独立业务串口")
+    loop.add_argument("--confirm-loopback", action="store_true", help="已核对独占端口、电平、接线和回环夹具")
+    loop.add_argument("--baud", type=int, choices=(9600, 115200, 1500000), default=115200)
+    loop.add_argument("--frames", type=int, default=100)
+    return cli
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    args = parser().parse_args(argv)
+    try:
+        if args.command == "mcp":
+            from .server import serve
+            serve(args)
+            return 0
+        if args.command == "demo":
+            result = demo(args.out)
+        elif args.command == "stability":
+            result = stability(load_scan(args.baseline), args.board, args.count, args.interval)
+        elif args.command == "scan":
+            result = scan(args.board, args.ssh, args.ssh_port)
+        elif args.command == "recheck":
+            base = load_scan(args.baseline)
+            if base["source"] == "demo" or base["board"] != args.board:
+                raise ValueError("请选择同一板卡的实机基线")
+            current = scan(args.board, args.ssh, args.ssh_port)
+            save(current, args.out)
+            result = check_usb([base, current], args.port)
+        elif args.command == "usb":
+            result = check_usb([load_scan(p) for p in args.snapshots], args.port)
+        else:
+            result = uart(args.board, args.device, args.frames, args.baud,
+                          args.confirm_loopback, args.simulate)
+        path = save(result, args.out)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print(render(result))
+            print(path / "report.md")
+        return {"PASS": 0, "FAIL": 1, "BLOCKED": 2, "ERROR": 3}[result.get("verdict", "PASS")]
+    except (ValueError, KeyError, TypeError, ImportError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        print(json.dumps({"verdict": "ERROR", "reason": str(e)}, ensure_ascii=False), file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
