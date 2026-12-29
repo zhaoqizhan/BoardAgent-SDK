@@ -13,6 +13,7 @@ import threading
 import time
 
 from . import __version__
+from .agent import ask
 from .health import health, validate_history
 from .probe import collect
 from .reports import save
@@ -156,13 +157,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
-        if self.path != "/api/health":
+        if self.path not in ("/api/health", "/api/ask"):
             return self.reply(404, {"error": "未知操作"})
         try:
             size = int(self.headers.get("Content-Length", "-1"))
-            if not 0 < size <= 512 or self.headers.get_content_type() != "application/json":
+            if not 0 < size <= 2048 or self.headers.get_content_type() != "application/json":
                 raise ValueError()
-            result = self.server.app.examine(json.loads(self.rfile.read(size)))
+            body = json.loads(self.rfile.read(size))
+            result = ask(self.server.app,body) if self.path == "/api/ask" else self.server.app.examine(body)
         except RuntimeError:
             return self.reply(429, {"error": "测试正在进行或冷却中，请稍后重试"})
         except (ValueError, TypeError, KeyError, AttributeError, OSError):

@@ -20,6 +20,9 @@ def parser():
     cli.add_argument("--json", action="store_true", help="打印机器可读结果")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="完全离线的 USB 拔插回放")
+    ask_cli = commands.add_parser("ask", help="用自然语言查询当前开发板")
+    ask_cli.add_argument("--board", required=True)
+    ask_cli.add_argument("question")
     web = commands.add_parser("web", help="启动板端控制台")
     web.add_argument("--board", required=True)
     web.add_argument("--bind", default="127.0.0.1")
@@ -68,6 +71,17 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8")
     args = parser().parse_args(argv)
     try:
+        if args.command == "ask":
+            from .console import Console
+            from .agent import ask
+            import time
+            session = Console(args.board, args.out)
+            time.sleep(0.25)
+            reply = ask(session, {"question":args.question})
+            if reply["action"] in ("check","compare"):
+                reply["answer"] = "请在控制台确认体检或使用 health 命令。尚未执行测试。"
+            print(json.dumps(reply, ensure_ascii=False) if args.json else reply["answer"])
+            return 0
         if args.command == "web":
             from .console import serve
             serve(args)

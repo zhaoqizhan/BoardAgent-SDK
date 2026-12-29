@@ -151,23 +151,26 @@ async function compare(){
   try{await refresh();const last=runs.find(r=>r.kind==="health");if(last)confirmCheck(last);else notice("请先运行一次体检")}catch(e){notice(e.message)}
 }
 $("test").onclick=()=>confirmCheck(null);$("compare").onclick=compare;
+let previous=[],asking=false;
 async function ask(q){
-  if(!q)return;
+  if(!q||asking)return;
   say(q,"question");
-  if(/对比|比较|上次|复测/.test(q))return compare();
-  if(/体检|自检/.test(q))return confirmCheck(null);
-  if(/报告|记录|历史/.test(q))return view("history");
-  if(/外设|设备列表/.test(q))return view("devices");
-  try{statusData=await api("status");paint()}catch(e){say("无法读取最新状态，请检查连接。");return}
-  const x=statusData.inventory,v=statusData.samples.at(-1);
-  if(/温度|发热/.test(q))say(v.temp==null?"暂无 SoC 温度读数。":"当前 SoC 温度 "+v.temp+" °C。");
-  else if(/usb/i.test(q))say(x.usb.error?"USB 采集不完整":Object.entries(x.usb.devices).map(([p,d])=>p+"　"+d).join("\n")||"当前未枚举到 USB 外设");
-  else if(/内存|DDR/i.test(q))say(v.mem==null?"暂无可用内存信息":"内存使用率 "+v.mem+"%，可用 "+(x.mem_available_kib/1048576).toFixed(2)+" GiB。");
-  else if(/cpu|处理器/i.test(q))say("CPU 使用率 "+(v.cpu??"—")+"%，在线核心编号 "+(x.cpu_online||"未知"));
-  else if(/空间|磁盘|存储/.test(q))say(Object.entries(x.filesystems).map(([k,t])=>k+" 可用 "+(t.free_mib/1024).toFixed(2)+" GiB").join("\n")||"未取得分区信息");
-  else if(/串口|uart/i.test(q))say("串口节点 "+(Object.keys(x.uart_nodes).join("、")||"未知")+"。控制台 "+(x.console_clues.active.join("、")||"未知")+"。未发送数据。");
-  else if(/网络|网口|以太/.test(q))say(Object.entries(x.network_state).map(([k,s])=>k+" "+s+" "+(Number(x.network_speed_mbps[k])>0?x.network_speed_mbps[k]+" Mb/s":"")).join("\n"));
-  else say("我能查询 CPU、内存、温度、空间、USB、串口和网络，也能发起体检或对比。暂不支持其他操作。")
+  if(/^(查看)?(外设|设备列表)$/.test(q))return view("devices");
+  asking=true;
+  const input=$("message"),caption=$("engine");
+  input.disabled=true;caption.textContent="正在查询…";
+  try{
+    const r=await api("ask",{question:q,previous});
+    previous=r.tools;
+    caption.textContent=r.mode;
+    say(r.answer);
+    const trace=node("small",r.mode+" · "+r.tools.join(" + ")+" · "+(r.elapsed_ms/1000).toFixed(2)+" s","trace");
+    $("chat").append(trace);$("chat").scrollTop=$("chat").scrollHeight;
+    if(r.action==="check")confirmCheck(null);
+    if(r.action==="compare")await compare();
+    if(r.action==="history")view("history");
+  }catch(e){caption.textContent="请求未完成";say(e.message)}
+  finally{input.disabled=false;asking=false}
 }
 $("ask").onsubmit=e=>{e.preventDefault();ask($("message").value.trim());$("message").value=""};
 $("suggest").onclick=e=>{if(e.target.tagName==="BUTTON")ask(e.target.textContent)};

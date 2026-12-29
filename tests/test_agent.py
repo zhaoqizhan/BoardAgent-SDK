@@ -1,0 +1,55 @@
+import json
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
+
+from boardagent import agent
+
+
+class AgentTests(TestCase):
+    def setUp(self):
+        self.app = MagicMock()
+        self.app.status.return_value = {
+            "inventory": {"mem_available_kib": 1048576, "mem_total_kib": 2097152,
+                          "filesystems": {"/": {"free_mib": 4096}}},
+            "samples": [{"time": 0, "temp": 33}]}
+
+    @patch("boardagent.agent.build_opener")
+    def test_structured_response(self, opener):
+        data = {"choices": [{"message":{"content":'{"tools":["内存","磁盘"]}'}}]}
+        opener.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps(data).encode()
+        result = agent.ask(self.app, {"question":"还剩多少内存和磁盘空间？"})
+        self.assertEqual(result["tools"], ["memory","disk"])
+        self.assertIn("4.00 GiB", result["answer"])
+
+    @patch("boardagent.agent.plan", side_effect=TimeoutError())
+    def test_fallback(self, plan):
+        result = agent.ask(self.app, {"question":"温度怎么样"})
+        self.assertEqual(result["mode"], "规则回退")
+        self.assertIn("33", result["answer"])
+
+    @patch("boardagent.agent.plan", return_value=["disk"])
+    def test_misclassification(self, plan):
+        result = agent.ask(self.app, {"question":"内存看看"})
+        self.assertEqual(result["tools"], ["memory"])
+        self.assertEqual(result["mode"], "规则校正")
+
+    @patch("boardagent.agent.plan")
+    def test_guard(self, plan):
+        for q, action in [("帮我重启",None),("帮我做体检","check"),("对比一下","compare")]:
+            result = agent.ask(self.app, {"question":q})
+            self.assertEqual(result["action"],action)
+        self.app.examine.assert_not_called()
+        plan.assert_not_called()
+
+    def test_followup(self):
+        self.assertEqual(agent.ask(self.app, {"question":"现在呢","previous":["memory"]})["tools"], ["memory"])
+        with self.assertRaises(ValueError):
+            agent.ask(self.app, {"question":"现在呢","previous":["shell"]})
+
+    @patch("boardagent.agent.build_opener")
+    def test_bad_tool(self, opener):
+        data = {"choices": [{"message":{"content":'{"tools":["shell"]}'}}]}
+        opener.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps(data).encode()
+        result = agent.ask(self.app, {"question":"hello"})
+        self.assertEqual(result["tools"], ["help"])
+        self.app.examine.assert_not_called()

@@ -24,9 +24,26 @@ python tools/build.py
 
 本项目在飞凌 OK3588 上统一部署到 `/userdata/BoardAgent`。升级前用 `findmnt -M /userdata` 确认数据分区已挂载，程序和回退版本放在该目录中，历史记录存放在 `runs/`，访问码与证书存放在 `.boardagent-web/`。保留已有记录和密钥，避免升级时重新生成。请使用普通用户运行，下方板端命令默认从此目录执行。
 
+## v0.4 本地模型与工具选择
+
+打开控制台询问“还剩多少内存和磁盘空间”，再输入“再查一次”。界面记录工具名、选择方式和耗时。也能在板端直接运行下面的命令。
+
+```bash
+cd /userdata/BoardAgent
+python3 boardagent.pyz --json ask --board rk3588-01 '帮我看网线插上没'
+```
+
+模型负责选择最多三个工具，数值取自板端观测。助手会处理温度、内存、存储、CPU、网络、串口、USB、音视频、推理环境、板型和体检报告。页面仅记住本次会话上一轮选中的工具。体检和对比先打开确认框，模型没有命令执行权限。CLI 只提示如何执行。遇到不支持的问题，小模型可能选错工具，请检查工具名。
+
+实机使用 [Qwen3-0.6B Q8_0](https://modelscope.cn/models/Qwen/Qwen3-0.6B-GGUF) 和 [llama.cpp b6500](https://github.com/ggml-org/llama.cpp/tree/b6500)。部署目录中的 models 存放 GGUF，runtime 存放本机编译的 llama-server。二者分别保留许可证，不打包进 Git。实机模型 SHA-256 为 `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031`。
+
+已部署的 OK3588 重启后，进入部署目录执行 `sh start-ok3588.sh 当前局域网IPv4地址`。地址需匹配证书。此脚本使用临时 systemd 单元、普通用户 forlinx 和 CPU 4 至 7，具体参数见 [启动脚本](tools/start-ok3588.sh)。在其他板卡使用前需调整用户、核心、目录和板卡别名。程序驻留会占用内存，做性能基准时可先执行 `sudo systemctl stop boardagent-model`。
+
+默认请求本机 `http://127.0.0.1:8181/v1/chat/completions`，需要支持 JSON Schema 的接口。可通过 BOARDAGENT_API_BASE 和 BOARDAGENT_MODEL 指定其他推理服务。外部服务需显式配置 BOARDAGENT_REMOTE=yes 及 HTTPS 地址，必要时通过环境变量 BOARDAGENT_API_KEY 指定凭据。外部模式会发送用户输入和分类提示词。当前只验证了本机服务。
+
 ## v0.3 板端控制台
 
-网页、接口和命令行均随单文件程序部署。实时趋势每两秒采样，在内存保留近十分钟。体检报告默认保存在启动目录的 runs 下，重启后仍可查看。只展示指定板卡的实机记录。中文助手按本地关键词处理查询和打开体检确认框，尚未接入大模型。查询示例有“现在温度多少”“查看 USB”“和上次对比”。主动抽测会读写一个临时文件。
+网页、接口和命令行均随单文件程序部署。实时趋势每两秒采样，在内存保留近十分钟。体检报告默认保存在启动目录的 runs 下，重启后仍可查看。只展示指定板卡的实机记录。v0.4 已接入本地模型，模型不可用时由规则处理常用查询。查询示例有“现在温度多少”“查看 USB”“和上次对比”。主动抽测会读写一个临时文件。
 
 默认仅监听本机。执行 `python3 boardagent.pyz web --board rk3588-01` 后从本机访问 `http://127.0.0.1:8765/`。也可通过 SSH 本地转发访问。访问码首次启动写入 `.boardagent-web/access`，仅在可信终端查看。浏览器在当前标签页会话中保存访问码，退出后清除。
 
