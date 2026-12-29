@@ -18,7 +18,10 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(*streams) as session:
                     await session.initialize()
                     tools = (await session.list_tools()).tools
-                    self.assertEqual({t.name for t in tools}, {"demo_usb_cycle", "board_inventory", "usb_compare"})
+                    self.assertEqual({t.name for t in tools}, {"demo_usb_cycle", "board_inventory", "usb_compare", "board_health"})
+                    health = next(t for t in tools if t.name == "board_health")
+                    self.assertEqual(set(health.inputSchema["properties"]), {"baseline"})
+                    self.assertTrue((await session.call_tool("board_health", {"baseline": "../x"})).isError)
                     inventory = next(t for t in tools if t.name == "board_inventory")
                     self.assertFalse(inventory.inputSchema["properties"])
                     r = await session.call_tool("demo_usb_cycle", {})

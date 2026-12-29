@@ -9,7 +9,21 @@ from .core import validate_scan
 def render(result):
     source = {"demo": "模拟数据，未连接硬件", "ssh": "SSH 采集", "local": "板端采集"}[result["source"]]
     rows = [f'# {result["board"]} · {result["kind"]}', "", f'**{source}**　{result["utc"]}', ""]
-    if result["kind"] == "scan":
+    if result["kind"] == "health":
+        rows += [f'**{result["verdict"]}**　{result["reason"]}', "",
+                 "主动抽测" if result["active"] else "只读检查", ""]
+        def safe(value):
+            return escape(value).replace("|", "｜").replace("\n", " ")
+        if result["baseline"]:
+            rows += ["## 对比记录 " + result["baseline"], ""]
+            rows += [f"- {level}　{safe(msg)}" for level, msg in result["changes"]] or ["可比项未变化。"]
+            rows += [""]
+        rows += ["| 项目 | 结果 | 证据 |", "|---|---|---|"]
+        for name, (level, msg) in result["checks"].items():
+            rows.append(f"| {safe(name)} | {level} | {safe(msg)} |")
+        rows += ["", "INFO 为观测值，SKIP 表示未检测到对应资源。驱动和运行库可见不能证明推理、渲染或音视频功能。",
+                 "短时抽测受系统负载及缓存影响。协商速率不代表吞吐量。"]
+    elif result["kind"] == "scan":
         x = result["inventory"]
         for key, name in (("model", "板型"), ("compatible", "兼容标识"), ("os", "系统"),
                           ("kernel", "内核"), ("mem_total_kib", "内存 KiB"),

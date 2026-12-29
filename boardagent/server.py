@@ -7,10 +7,18 @@ from mcp.server.fastmcp import FastMCP
 from .core import check_usb, scan
 from .demo import demo
 from .reports import load_scan, save
+from .health import health
 
 
 def serve(args):
     server = FastMCP("boardagent")
+
+    @server.tool()
+    def board_health(baseline: str = "") -> dict[str, Any]:
+        """Read board status. Compare with a health run ID or latest. No benchmark writes."""
+        item = health(args.board, args.out, args.ssh, args.ssh_port, reference=baseline)
+        save(item, args.out)
+        return {k: v for k, v in item.items() if k != "inventory"}
 
     @server.tool()
     def board_inventory() -> dict[str, Any]:

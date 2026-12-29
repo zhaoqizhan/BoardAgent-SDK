@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "boardagent-sdk"
-version = "0.1.0"
+version = "0.2.0"
 description = "Read-only Linux board inventory and reproducible device checks"
 requires-python = ">=3.9"
 dependencies = []
@@ -12,6 +12,7 @@ dependencies = []
 [project.optional-dependencies]
 mcp = ["mcp>=1.21,<2"]
 uart = ["pyserial==3.5"]
+link = ["paramiko>=3,<6"]
 
 [project.scripts]
 boardagent = "boardagent.__main__:main"

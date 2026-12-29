@@ -1,5 +1,6 @@
 """Standalone Linux probe. Read procfs/sysfs and list /dev without opening device nodes."""
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -68,7 +69,29 @@ def collect(root):
         return {entry.name: value(entry / key) for entry in (root / "sys/class").glob(pattern)}
 
     online = value(root / "sys/devices/system/cpu/online")
-    mem = re.search(r"^MemTotal:\s+(\d+)\s+kB", value(root / "proc/meminfo", True), re.M)
+    meminfo = value(root / "proc/meminfo", True)
+    mem = re.search(r"^MemTotal:\s+(\d+)\s+kB", meminfo, re.M)
+    available = re.search(r"^MemAvailable:\s+(\d+)\s+kB", meminfo, re.M)
+    policies = root / "sys/devices/system/cpu/cpufreq"
+    frequencies = {p.name: value(p / "scaling_cur_freq") for p in policies.glob("policy*")}
+    drivers = {p.name: (p / "device/driver").resolve().name
+               for p in (root / "sys/class/devfreq").glob("*") if (p / "device/driver").exists()}
+    runtime = any((root / lib / "librknnrt.so").is_file()
+                  for lib in ("usr/lib", "usr/local/lib", "lib", "usr/lib/aarch64-linux-gnu"))
+    disks = {}
+    if root == Path("/") and hasattr(os, "statvfs"):
+        for mount in ("/", "/userdata"):
+            if not os.path.ismount(mount):
+                continue
+            try:
+                stats = os.statvfs(mount)
+                device = os.stat(mount).st_dev
+                block = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}")
+                disks[mount] = dict(free_mib=stats.f_bavail * stats.f_frsize // (1 << 20),
+                                    total_mib=stats.f_blocks * stats.f_frsize // (1 << 20),
+                                    device=block.resolve().name if block.exists() else None)
+            except OSError:
+                continue
     os_info = re.search(r"^PRETTY_NAME=(.*)$", value(root / "etc/os-release", True), re.M)
     device = re.compile(r"tty(?:S|FIQ|USB|ACM|AMA)\d+|i2c-\d+|gpiochip\d+|spidev\d+\.\d+|video\d+|media\d+|rknpu")
     try:
@@ -82,6 +105,13 @@ def collect(root):
         "os": os_info[1].strip('"') if os_info else None,
         "kernel": value(root / "proc/sys/kernel/osrelease", True) or None,
         "mem_total_kib": int(mem[1]) if mem else None,
+        "mem_available_kib": int(available[1]) if available else None,
+        "cpu_khz": frequencies, "drivers": drivers, "rknn_runtime": runtime,
+        "filesystems": disks,
+        "hdmi": attributes("drm/*-HDMI-*", "status"),
+        "audio_cards": re.findall(r"^\s*\d+\s+\[([^\]]+)\]", value(root / "proc/asound/cards"), re.M),
+        "net_errors": {p.name: [value(p / "statistics/rx_errors"), value(p / "statistics/tx_errors")]
+                       for p in (root / "sys/class/net").glob("*") if (p / "device").exists()},
         "cpu_online": online or None,
         "network_state": attributes("net/*", "operstate"),
         "network_speed_mbps": attributes("net/*", "speed"),

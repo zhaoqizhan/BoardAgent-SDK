@@ -20,6 +20,32 @@ python tools/build.py
 
 `demo` 在临时目录模拟 USB 接入、拔出和恢复，每次生成三份快照和一份判定。将生成的 `dist/boardagent.pyz` 复制到 Linux 板端即可独立执行。可选依赖需要另行安装。实机已在飞凌 OK3588 的 Ubuntu 22.04 上完成只读采集和 USB 枚举复测。其他板型、物理串口和实体拔插仍需验证。
 
+## v0.2 板级体检
+
+在板端运行以下命令。首次建立记录，后续比较最近一次体检。长期回归可把 latest 换成固定的健康记录编号，避免将异常状态选作下一次的参考。
+
+```bash
+python3 boardagent.pyz health --board rk3588-01
+python3 boardagent.pyz health --board rk3588-01 --baseline latest --exercise
+```
+
+默认检查只读系统信息，保存结果到 runs。记录包括 CPU 策略频率、温度、可用内存、挂载空间、USB、网络、串口映射、NPU/GPU 驱动、RKNN 运行库、音频卡和 HDMI 连接状态。未检测到可选资源会标记 SKIP。INFO 表示观测值。对比使用同一个结果目录中的记录，并核对板卡别名、板型和时间顺序。请为不同实物分配不同别名。
+
+- 任一挂载点可用空间不足 1 GiB，或者基线中的驱动、串口映射和网络等发生变化时，结果可为 WARN，退出码 4。核对变化是否符合预期。原 USB 设备消失或标识变化会触发 FAIL，枚举不完整则标记 BLOCKED。
+- 仅在目标板本地指定 `--exercise` 才运行单线程百万次平方求和、16 MiB 内存两轮校验、结果目录内 16 MiB 临时文件写入同步和回读校验。可用内存不足 128 MiB 或结果分区剩余不足 256 MiB 时相应测试不执行。文件随测试关闭清理。短时指标会受到缓存和负载影响，未设性能合格线。驱动可见不证明推理、渲染或音视频功能。
+- MCP 的 `board_health` 提供只读检查和历史对比。首次无参数，复测可传 `{"baseline":"latest"}`。报告与命令行一致。
+
+### SSH 传输校验
+
+在电脑端安装可选的 link 依赖并使用已核对主机密钥的地址。此命令通过 Paramiko 读取用户的 known_hosts，默认使用本地密钥，也支持在交互终端提示输入密码。
+
+```bash
+python -m pip install ".[link]"
+python -m boardagent link --board rk3588-01 --ssh user@host --ask-password
+```
+
+通过单条 SSH 连接发送随机的 8 MiB 数据，在内存回传后逐字节比较。upload_mbps 和 download_mbps 从电脑视角统计，包含加密和协议开销，两段时间以电脑收到确认信息为界。这是短时应用层测量，不能用来判定网口的线速上限。
+
 ## 在真机建立回归基线
 
 使用稳定的板卡别名区分同型号实物。例子中的拓扑端口 2-1 需要根据第一次采集的 USB 表选择。第一次采集只用于观察，确认设备连接正确后再把该记录选为基线。
@@ -49,7 +75,7 @@ python -m pip install ".[mcp]"
 python -m boardagent mcp --board rk3588-01 --ssh my-board
 ```
 
-可用工具为 board_inventory、usb_compare 和 demo_usb_cycle。工具返回成功时仍需读取测试判定。服务端固定目标，未提供任意 Shell 和串口写入工具。MCP 依赖位于运行客户端工具的主机。手机、聊天和语音入口尚未接入。
+可用工具为 board_inventory、board_health、usb_compare 和 demo_usb_cycle。工具返回成功时仍需读取测试判定。服务端固定目标，未提供任意 Shell 和串口写入工具。MCP 依赖位于运行客户端工具的主机。手机、聊天和语音入口尚未接入。
 
 ## 串口与故障样本
 

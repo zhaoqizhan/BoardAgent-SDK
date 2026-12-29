@@ -10,6 +10,8 @@ from .demo import demo
 from .reports import load_scan, render, save
 from .uart import uart
 from .stability import stability
+from .health import health
+from .link import link
 
 
 def parser():
@@ -18,17 +20,26 @@ def parser():
     cli.add_argument("--json", action="store_true", help="打印机器可读结果")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="完全离线的 USB 拔插回放")
+    network = commands.add_parser("link", help="用 SSH 实测双向各 8 MiB 应用层传输")
+    network.add_argument("--board", required=True)
+    network.add_argument("--ssh", required=True, help="user@host")
+    network.add_argument("--ssh-port", type=int, default=22)
+    network.add_argument("--ask-password", action="store_true")
     stable = commands.add_parser("stability", help="板端 USB 枚举重复采样")
     stable.add_argument("--baseline", type=Path, required=True)
     stable.add_argument("--board", required=True)
     stable.add_argument("--count", type=int, default=10)
     stable.add_argument("--interval", type=float, default=1)
     for cmd, text in (("scan", "板端或 SSH 只读采集"), ("mcp", "运行 stdio MCP 工具服务"),
+                      ("health", "板级体检与历史对比"),
                       ("recheck", "采集并对照已有 USB 基线")):
         sub = commands.add_parser(cmd, help=text)
         sub.add_argument("--board", required=True, help="用于区分不同实物的稳定别名")
         sub.add_argument("--ssh", help="SSH 别名或 user@host，默认本机 Linux")
         sub.add_argument("--ssh-port", type=int, default=22)
+        if cmd == "health":
+            sub.add_argument("--baseline", help="已保存的体检编号或 latest")
+            sub.add_argument("--exercise", action="store_true", help="本机执行 CPU、内存和 16 MiB 临时文件读写测试")
         if cmd == "recheck":
             sub.add_argument("--baseline", required=True, type=Path)
             sub.add_argument("--port", required=True)
@@ -58,6 +69,10 @@ def main(argv=None):
             return 0
         if args.command == "demo":
             result = demo(args.out)
+        elif args.command == "link":
+            result = link(args.board, args.ssh, args.ssh_port, args.ask_password)
+        elif args.command == "health":
+            result = health(args.board, args.out, args.ssh, args.ssh_port, args.baseline, args.exercise)
         elif args.command == "stability":
             result = stability(load_scan(args.baseline), args.board, args.count, args.interval)
         elif args.command == "scan":
@@ -80,7 +95,7 @@ def main(argv=None):
         else:
             print(render(result))
             print(path / "report.md")
-        return {"PASS": 0, "FAIL": 1, "BLOCKED": 2, "ERROR": 3}[result.get("verdict", "PASS")]
+        return {"PASS": 0, "FAIL": 1, "BLOCKED": 2, "ERROR": 3, "WARN": 4}[result.get("verdict", "PASS")]
     except (ValueError, KeyError, TypeError, ImportError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         print(json.dumps({"verdict": "ERROR", "reason": str(e)}, ensure_ascii=False), file=sys.stderr)
         return 3
