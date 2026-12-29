@@ -1,0 +1,218 @@
+"""Private, single-board console. All test operations use the same SDK as the CLI."""
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import ssl
+import threading
+import time
+
+from . import __version__
+from .health import health, validate_history
+from .probe import collect
+from .reports import save
+
+
+def read_cpu():
+    values = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
+    return sum(values), sum(values[3:5])
+
+
+def metrics(info, before, now):
+    delta = now[0] - before[0]
+    cpu = 100 * (1 - (now[1] - before[1]) / delta) if delta > 0 else None
+    if cpu is not None:
+        cpu = round(max(0, min(cpu, 100)), 1)
+    total, available = info["mem_total_kib"], info["mem_available_kib"]
+    mem = round(100 * (1 - available / total), 1) if total and available is not None else None
+    temps = info["thermal_millicelsius"]
+    raw = temps.get("soc-thermal", "")
+    temp = round(int(raw)/1000, 1) if raw.lstrip("-").isdigit() else None
+    return {"time": int(time.time()), "cpu": cpu, "mem": mem, "temp": temp}
+
+
+class Console:
+    def __init__(self, board, root):
+        self.board, self.root = board, Path(root)
+        self.history = deque(maxlen=300)
+        self.last_cpu = read_cpu()
+        self.sample_lock = threading.Lock()
+        self.action_lock = threading.Lock()
+        self.next_run = 0
+        self.info = None
+
+    def sample(self, stop):
+        while not stop.wait(2):
+            try:
+                self.status()
+            except OSError:
+                continue
+
+    def status(self):
+        with self.sample_lock:
+            if not self.history or time.monotonic() - self.last_tick >= 1.9:
+                now = read_cpu()
+                self.info = collect(Path("/"))
+                self.history.append(metrics(self.info, self.last_cpu, now))
+                self.last_tick = time.monotonic()
+                self.last_cpu = now
+            return dict(board=self.board, version=__version__, samples=list(self.history),
+                        inventory=self.info, running=self.action_lock.locked())
+
+    def get(self, key):
+        if not re.fullmatch("[0-9a-f]{32}", key):
+            raise ValueError("invalid ID")
+        path = self.root / key / "result.json"
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError("invalid path")
+        item = json.loads(path.read_text(encoding="utf8"))
+        if item.get("run_id") != key or item["board"] != self.board or item["source"] not in ("local", "ssh"):
+            raise ValueError("wrong record")
+        if item["kind"] == "health":
+            validate_history(item)
+        return item
+
+    def listing(self):
+        rows = []
+        for path in self.root.glob("*/result.json"):
+            try:
+                item = self.get(path.parent.name)
+                rows.append({k: item.get(k) for k in ("run_id", "kind", "utc", "verdict", "reason", "active")})
+            except (ValueError, OSError, KeyError, TypeError, AttributeError):
+                continue
+        return sorted(rows, key=lambda r: r["utc"], reverse=True)
+
+    def examine(self, body):
+        if (not isinstance(body, dict) or set(body) - {"active", "baseline"}
+                or type(body.get("active")) is not bool):
+            raise ValueError("invalid action")
+        key = body.get("baseline")
+        if key is not None and (not isinstance(key, str) or self.get(key)["kind"] != "health"):
+            raise ValueError("invalid baseline")
+        if not self.action_lock.acquire(blocking=False):
+            raise RuntimeError("busy")
+        try:
+            if time.monotonic() < self.next_run:
+                raise RuntimeError("busy")
+            self.next_run = time.monotonic() + (15 if body["active"] else 3)
+            record = health(self.board, self.root, active=body["active"], reference=key)
+            save(record, self.root)
+            return record
+        finally:
+            self.action_lock.release()
+
+
+ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/style.css": ("style.css", "text/css"), "/board.svg": ("board.svg", "image/svg+xml")}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, data, mime="application/json"):
+        if not isinstance(data, bytes):
+            data = json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorized(self):
+        supplied = self.headers.get("Authorization", "").encode()
+        if not secrets.compare_digest(supplied, b"Bearer " + self.server.token):
+            self.reply(401, {"error": "访问码不正确或已更新"})
+            return False
+        return True
+
+    def do_GET(self):
+        if self.path in ASSETS:
+            name, mime = ASSETS[self.path]
+            return self.reply(200, files("boardagent").joinpath("web").joinpath(name).read_bytes(), mime)
+        if not self.authorized():
+            return
+        app = self.server.app
+        if self.path == "/api/status":
+            return self.reply(200, app.status())
+        if self.path == "/api/runs":
+            return self.reply(200, app.listing())
+        if self.path.startswith("/api/runs/"):
+            try:
+                return self.reply(200, app.get(self.path[len("/api/runs/"):]))
+            except (ValueError, KeyError, OSError, TypeError, AttributeError):
+                pass
+        self.reply(404, {"error": "找不到记录"})
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        if self.path != "/api/health":
+            return self.reply(404, {"error": "未知操作"})
+        try:
+            size = int(self.headers.get("Content-Length", "-1"))
+            if not 0 < size <= 512 or self.headers.get_content_type() != "application/json":
+                raise ValueError()
+            result = self.server.app.examine(json.loads(self.rfile.read(size)))
+        except RuntimeError:
+            return self.reply(429, {"error": "测试正在进行或冷却中，请稍后重试"})
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            return self.reply(400, {"error": "请求或基线无效，请核对记录及结果目录权限"})
+        self.reply(200, result)
+
+
+class Server(ThreadingHTTPServer):
+    def get_request(self):
+        connection, addr = super().get_request()
+        connection.settimeout(10)
+        return connection, addr
+
+    def finish_request(self, sock, addr):
+        if self.tls:
+            try:
+                with self.tls.wrap_socket(sock, server_side=True) as conn:
+                    super().finish_request(conn, addr)
+            except (OSError, TimeoutError):
+                pass
+        else:
+            super().finish_request(sock, addr)
+
+
+def serve(args):
+    ip = ipaddress.IPv4Address(args.bind)
+    private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    if not ip.is_loopback and not any(ip in ipaddress.ip_network(net) for net in private):
+        raise ValueError("请指定单个局域网地址或回环地址")
+    args.keys.mkdir(exist_ok=True, mode=0o700, parents=True)
+    path = args.keys / "access"
+    if not path.exists():
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(secrets.token_urlsafe(32))
+    token = path.read_bytes().strip()
+    if not re.fullmatch(rb"[a-zA-Z0-9_-]{32,128}", token):
+        raise ValueError("访问码格式错误")
+    tls = None
+    if not ip.is_loopback:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(args.keys / "cert.pem", args.keys / "key.pem")
+    with Server((str(ip), args.port), Handler) as server:
+        server.app = Console(args.board, args.out)
+        server.tls, server.token = tls, token
+        print(f"BoardAgent {'https' if tls else 'http'}://{ip}:{args.port}  访问码文件 {path}", flush=True)
+        stop = threading.Event()
+        sampler = threading.Thread(target=server.app.sample, args=(stop,), daemon=True)
+        sampler.start()
+        try:
+            server.serve_forever()
+        finally:
+            stop.set()
+            sampler.join()

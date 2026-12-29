@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "boardagent-sdk"
-version = "0.2.0"
+version = "0.3.0"
 description = "Read-only Linux board inventory and reproducible device checks"
 requires-python = ">=3.9"
 dependencies = []
@@ -19,3 +19,6 @@ boardagent = "boardagent.__main__:main"
 
 [tool.setuptools]
 packages = ["boardagent"]
+
+[tool.setuptools.package-data]
+boardagent = ["web/*"]

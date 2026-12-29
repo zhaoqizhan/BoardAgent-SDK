@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BoardAgent · 板端控制台</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script><link rel="icon" href="/board.svg"></head>
+<body>
+<header><div class="wrap bar"><strong class="logo"><i></i>BoardAgent</strong>
+<nav hidden><button data-view="home" class="selected">总览</button><button data-view="devices">外设资源</button><button data-view="history">测试记录</button></nav>
+<div class="topright"><span id="online">等待连接</span><button id="logout" hidden>退出</button></div></div></header>
+<form id="login" class="panel" hidden><img src="/board.svg" alt=""><h1>连接开发板</h1>
+<p>输入这台开发板的控制台访问码，或使用配对二维码。</p>
+<input type="password" id="code" placeholder="控制台访问码" autocomplete="current-password" required><button class="primary">进入控制台</button><p id="err" role="alert"></p></form>
+<main class="wrap" hidden>
+<section class="hero">
+<div><small id="alias"></small><h1 id="name"></h1><p id="system"></p>
+<div class="buttons"><button class="primary" id="test">运行体检</button><button id="compare">对比上次</button></div></div>
+<img src="/board.svg" alt="开发板示意图"></section>
+<div class="columns"><div class="left">
+<section id="home">
+<div class="readings" id="values"></div>
+<div class="panel chart"><div class="heading"><h2>实时趋势</h2><select id="period" aria-label="趋势时长"><option value="60">近 1 分钟</option><option value="300">近 5 分钟</option><option value="600">近 10 分钟</option></select></div>
+<div class="legend"><span>CPU</span><span>内存</span><span>SoC 温度</span></div>
+<canvas id="chart" role="img" aria-label="CPU、内存百分比及 SoC 温度曲线"></canvas><small id="tick"></small></div>
+<div class="panel"><div class="heading"><h2>最近记录</h2><button data-view="history" class="link">全部记录 →</button></div><div id="recent"></div></div>
+</section>
+<section id="devices" hidden class="panel"><h2>外设资源</h2><p>设备节点和驱动来自系统枚举，功能需单独验证。</p><div id="hardware"></div></section>
+<section id="history" hidden class="panel"><div class="heading"><h2>测试记录</h2><select id="filter" aria-label="记录筛选"><option value="">全部记录</option><option value="health">板级体检</option><option value="usb">USB 测试</option><option value="scan">硬件采集</option></select></div><p>选择记录查看证据，体检记录可作为下次对比的基线。</p><div id="list"></div></section>
+</div>
+<aside><section class="panel assistant"><div class="heading"><h2><b>✦</b> 板端助手</h2><small>本地指令</small></div>
+<div id="chat" aria-live="polite"><div class="answer">我可以帮你查状态、运行体检，或和上一次结果对比。</div></div>
+<div id="suggest"><button>现在温度多少？</button><button>查看 USB</button><button>和上次对比</button></div>
+<form id="ask"><input id="message" autocomplete="off" aria-label="输入指令" placeholder="输入指令，如「检查内存」" maxlength="120" required><button aria-label="发送">↑</button></form></section>
+<section class="panel"><div class="heading"><h2>接口概况</h2><button class="link" data-view="devices">详情 →</button></div><div id="summary"></div></section></aside>
+</div><footer><span id="version"></span><span>本地运行 · 约每 2 秒刷新</span></footer></main>
+<dialog id="modal"><div class="heading"><h2 id="title"></h2><button id="close" aria-label="关闭">×</button></div><div id="detail"></div></dialog>
+<div id="notice" role="alert" hidden></div>
+</body></html>

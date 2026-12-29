@@ -20,6 +20,11 @@ def parser():
     cli.add_argument("--json", action="store_true", help="打印机器可读结果")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("demo", help="完全离线的 USB 拔插回放")
+    web = commands.add_parser("web", help="启动板端控制台")
+    web.add_argument("--board", required=True)
+    web.add_argument("--bind", default="127.0.0.1")
+    web.add_argument("--port", type=int, default=8765)
+    web.add_argument("--keys", type=Path, default=Path(".boardagent-web"))
     network = commands.add_parser("link", help="用 SSH 实测双向各 8 MiB 应用层传输")
     network.add_argument("--board", required=True)
     network.add_argument("--ssh", required=True, help="user@host")
@@ -63,6 +68,10 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8")
     args = parser().parse_args(argv)
     try:
+        if args.command == "web":
+            from .console import serve
+            serve(args)
+            return 0
         if args.command == "mcp":
             from .server import serve
             serve(args)

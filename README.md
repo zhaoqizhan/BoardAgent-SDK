@@ -20,6 +20,29 @@ python tools/build.py
 
 `demo` 在临时目录模拟 USB 接入、拔出和恢复，每次生成三份快照和一份判定。将生成的 `dist/boardagent.pyz` 复制到 Linux 板端即可独立执行。可选依赖需要另行安装。实机已在飞凌 OK3588 的 Ubuntu 22.04 上完成只读采集和 USB 枚举复测。其他板型、物理串口和实体拔插仍需验证。
 
+## v0.3 板端控制台
+
+网页、接口和命令行均随单文件程序部署。实时趋势每两秒采样，在内存保留近十分钟。体检报告默认保存在启动目录的 runs 下，重启后仍可查看。只展示指定板卡的实机记录。中文助手按本地关键词处理查询和打开体检确认框，尚未接入大模型。查询示例有“现在温度多少”“查看 USB”“和上次对比”。主动抽测会读写一个临时文件。
+
+默认仅监听本机。执行 `python3 boardagent.pyz web --board rk3588-01` 后从本机访问 `http://127.0.0.1:8765/`。也可通过 SSH 本地转发访问。访问码首次启动写入 `.boardagent-web/access`，仅在可信终端查看。浏览器在当前标签页会话中保存访问码，退出后清除。
+
+手机直连需使用可信局域网、指定板端私有 IPv4 和 HTTPS。下面的示例在普通用户的部署目录中运行。将示例 IP 换成当前板卡地址。已有证书时请复用，避免覆盖。
+
+```bash
+cd ~/BoardAgent-SDK
+umask 077
+mkdir -p .boardagent-web
+IP=192.168.1.100
+if [ ! -e .boardagent-web/key.pem ] && [ ! -e .boardagent-web/cert.pem ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 365 -sha256 -subj /CN=BoardAgent \
+    -addext "subjectAltName=IP:$IP" -out .boardagent-web/cert.pem -keyout .boardagent-web/key.pem
+fi
+openssl x509 -in .boardagent-web/cert.pem -noout -fingerprint -sha256
+python3 boardagent.pyz web --board rk3588-01 --bind "$IP" --port 8765
+```
+
+打开对应的 HTTPS 地址，核对证书指纹后输入访问码。若二维码或页面携带访问码，持有者可以查看记录与发起测试，不要分享。可在停止服务后将 access 文件移至私密备份处，重新启动会生成新码。禁止向公网转发该服务。前台运行可按 Ctrl+C 停止。服务不自动设置开机启动。
+
 ## v0.2 板级体检
 
 在板端运行以下命令。首次建立记录，后续比较最近一次体检。长期回归可把 latest 换成固定的健康记录编号，避免将异常状态选作下一次的参考。
@@ -75,7 +98,7 @@ python -m pip install ".[mcp]"
 python -m boardagent mcp --board rk3588-01 --ssh my-board
 ```
 
-可用工具为 board_inventory、board_health、usb_compare 和 demo_usb_cycle。工具返回成功时仍需读取测试判定。服务端固定目标，未提供任意 Shell 和串口写入工具。MCP 依赖位于运行客户端工具的主机。手机、聊天和语音入口尚未接入。
+可用工具为 board_inventory、board_health、usb_compare 和 demo_usb_cycle。工具返回成功时仍需读取测试判定。服务端固定目标，未提供任意 Shell 和串口写入工具。MCP 依赖位于运行客户端工具的主机。第三方聊天软件和语音入口尚未接入。
 
 ## 串口与故障样本
 
