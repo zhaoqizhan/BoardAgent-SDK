@@ -25,6 +25,32 @@ class RegressionTests(TestCase):
         data["usb"] = dict(buses=["1"], devices={"1-1": "1234:5678"} if connected else {}, error=error)
         return dict(utc="2026-01-01T00:00:00Z", inventory=data)
 
+    def test_interactive_start_and_followups(self):
+        app = Mock()
+        state = dict(samples=[dict(time=0)], regression=None)
+        app.status.return_value = state
+        plan = dict(targets=["network","cpu"], count=10, interval=3)
+        def send(question, pending=None):
+            return ask(app, dict(question=question, interactive=True, pending=pending))
+        for q in ("开始测试了吗？", "为什么没有开始呢？"):
+            self.assertIn("等待确认", send(q, plan)["answer"])
+        for q in ("网口和 CPU 回归 10 轮，间隔 3 秒？", "计划网口回归 10 轮，间隔 3 秒",
+                  "网口回归 60 轮，间隔 30 秒", "网口回归 5 轮"):
+            self.assertEqual(send(q)["action"], "regression")
+        app.regression.assert_not_called()
+        job = dict(id="12345678", running=True, done=2, total=10, retry=False, plan=plan)
+        app.regression.return_value = job
+        q = "网口和 CPU 回归 10 轮，间隔 3 秒"
+        self.assertIn("已启动", send(q)["answer"])
+        state["regression"] = job
+        for query in ("开始测试了吗？", "为什么没有开始呢？", "现在第几轮了？", q):
+            self.assertIn("2/10", send(query)["answer"])
+        app.regression.assert_called_once_with(dict(plan=plan, baseline=None))
+        job.update(running=False, done=10, result="abcd1234", verdict="PASS", reason="正常")
+        self.assertIn("abcd1234", send("测试完成了吗")["answer"])
+        self.assertIn("已启动", send("确认开始", plan)["answer"])
+        self.assertEqual(app.regression.call_count, 2)
+
     def test_plan_is_passive(self):
         app = Mock()
         app.status.return_value = dict(samples=[dict(time=0)])

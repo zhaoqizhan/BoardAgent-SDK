@@ -35,6 +35,40 @@ def propose(question):
     return dict(targets=keys or list(TARGETS), count=number("[次轮]", 5), interval=number("秒", 2))
 
 
+def explicit_request(question, plan):
+    """Only an unambiguous, short read-only instruction can bypass the plan dialog."""
+    target = r"(?:usb|网口|以太网|eth0|网络|cpu|磁盘|分区|温度|全部项目)"
+    pattern = (rf"(?:请|帮我|请帮我)?(?:开始|执行|运行)?{target}(?:(?:和|及|、|与|\+){target})*"
+               r"(?:自动)?回归(?:测试)?\d+[轮次][，,]?(?:间隔|每隔)\d+秒[。！!]?")
+    return (bool(re.fullmatch(pattern, re.sub(r"\s+", "", question), re.I))
+            and 2 <= plan["count"] <= 60 and 1 <= plan["interval"] <= 30
+            and plan["count"] * plan["interval"] <= 180
+            and ("全部项目" not in question or len(plan["targets"]) == len(TARGETS)))
+
+
+def describe(plan):
+    names = "、".join(TARGETS[key] for key in plan["targets"])
+    return f"{names}，{plan['count']} 轮，间隔 {plan['interval']} 秒"
+
+
+def job_status(job, pending=None):
+    if job and job["running"]:
+        detail = "正在停止" if job.get("stopping") else "正在运行"
+        text = (f"任务 {job['id'][:8]} {detail}，已采集 {job['done']}/{job['total']} 轮。"
+                f"\n{describe(job['plan'])}。")
+        return text + ("发现异常，已安排追加复测。" if job["retry"] else "")
+    if pending:
+        validate(pending)
+        return f"尚未开始，计划正在等待确认。{describe(pending)}。\n回复“确认开始”或点击“查看计划”继续。"
+    if not job:
+        return "当前控制台没有运行中的回归任务。可在测试记录中查看以往报告。"
+    if job.get("error"):
+        return f"任务 {job['id'][:8]} 未完成。{job['error']}。"
+    status = "已停止" if job["verdict"] == "CANCELLED" else "已完成"
+    return (f"最近的控制台任务 {job['id'][:8]} {status}，{job['verdict']}。"
+            f"\n{describe(job['plan'])}。{job['reason']}。报告 {job['result'][:8]}。")
+
+
 def extract(x):
     return dict(usb=x["usb"], cpu=x["cpu_online"],
                 disk={k: v["free_mib"] for k, v in x["filesystems"].items()},

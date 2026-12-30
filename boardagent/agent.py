@@ -7,7 +7,7 @@ from time import monotonic
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.parse import urlsplit
 from .providers import Profiles, ProviderError, Changed, complete
-from .regression import propose
+from .regression import describe, explicit_request, job_status, propose, validate
 
 TOOLS = {
     "temperature": "温度、发热、散热",
@@ -255,14 +255,46 @@ def ask(app, body):
         start = monotonic()
         state = app.status()
         q = q.strip()
+        job = state.get("regression")
+        pending = body.get("pending")
+        if pending is not None:
+            validate(pending)
+
+        def task_reply(text, **data):
+            return dict(answer=text, mode="板端任务", tools=[], action=None, cloud=False,
+                        observed_at=state["samples"][-1]["time"],
+                        elapsed_ms=round(1000*(monotonic()-start)), **data)
+
+        if re.search(r"开始.*[吗没嘛呢？?]|(?:没|未|不|还没)(?:有)?(?:开始|启动|执行)|"
+                     r"启动了[吗没]|(?:测试|任务|回归).*(?:进度|状态|启动了没|在跑|在运行|结束了|完成了|还要多久)|"
+                     r"第几轮|几轮了|跑完|进度如何|查看进度|进行到哪|还在跑|测完|执行了吗|测试了吗", q):
+            return task_reply(job_status(job, pending), job=job, pending=pending)
+        confirm = re.fullmatch(r"(?:确认开始|确认并开始|开始测试|开始执行|开始吧|确认执行)[！!。]?", q)
+        if confirm and not pending:
+            if job and job["running"]:
+                return task_reply(job_status(job), job=job)
+            return task_reply("没有待确认的回归计划。请说明项目、轮数和间隔，例如“网口和 CPU 回归 10 轮，间隔 3 秒”。")
+        if pending and re.fullmatch(r"取消(?:计划|测试|回归)?[。!]?", q):
+            return task_reply("已取消待确认的计划。", pending=None)
+        proposal = pending if confirm else propose(q)
+        if proposal and body.get("interactive") is True:
+            if job and job["running"]:
+                return task_reply("未重复启动。\n"+job_status(job), job=job)
+            if confirm or explicit_request(q, proposal):
+                try:
+                    started = app.regression(dict(plan=proposal, baseline=None))
+                except RuntimeError:
+                    return task_reply("未启动，板端正忙或处于体检冷却期，请稍后回复“确认开始”。", pending=proposal)
+                return task_reply("已启动只读回归，"+describe(proposal)+"。"
+                                  f"\n任务 {started['id'][:8]}，可随时问“现在第几轮了？”。",
+                                  job=started, pending=None)
         revision = body.get("revision")
         mode, profile = ("local", None)
         if isinstance(getattr(app, "providers", None), Profiles) and revision is not None:
             mode, profile = app.providers.selection(revision)
         fallback = None
-        proposal = propose(q)
         if proposal:
-            return dict(answer="已拟好只读回归计划，请确认项目、轮数和间隔。尚未开始测试。",
+            return dict(answer=describe(proposal)+"。尚未启动，请在计划中确认或回复“确认开始”。",
                         mode="本地规划", tools=[], action="regression", plan=proposal, cloud=False,
                         observed_at=state["samples"][-1]["time"], elapsed_ms=round(1000*(monotonic()-start)))
         if "回归" in q and re.search("报告|记录|结果|分析|解释", q):

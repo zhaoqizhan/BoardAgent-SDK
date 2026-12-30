@@ -18,6 +18,7 @@ async function api(path,data){
   return value
 }
 function signOut(){
+  sessionStorage.removeItem("pendingPlan");
   clearInterval(timer);sessionStorage.removeItem("access");token="";
   document.querySelector("main").hidden=document.querySelector("nav").hidden=$("logout").hidden=true;
   $("login").hidden=false;$("online").textContent="等待连接";$("code").value="";$("modal").close()
@@ -169,6 +170,14 @@ async function compare(){
 }
 $("test").onclick=()=>confirmCheck(null);$("compare").onclick=compare;
 let previous=[],turns=[],asking=false,config;
+let pending=JSON.parse(sessionStorage.getItem("pendingPlan")||"null");
+function rememberPlan(plan){
+  pending=plan;
+  if(plan)sessionStorage.setItem("pendingPlan",JSON.stringify(plan));
+  else sessionStorage.removeItem("pendingPlan");
+  $("plan-actions").hidden=!plan;
+  $("plan-summary").textContent=plan?plan.targets.map(k=>targets[k]).join("、")+" · "+plan.count+" 轮，每 "+plan.interval+" 秒":""
+}
 async function ask(q){
   if(!q||asking)return;
   say(q,"question");
@@ -177,7 +186,7 @@ async function ask(q){
   const input=$("message"),caption=$("engine");
   input.disabled=$("switcher").disabled=$("current").disabled=true;caption.textContent="正在查询…";
   try{
-    const r=await api("ask",{question:q,previous,turns,revision:config.revision});
+    const r=await api("ask",{question:q,previous,turns,revision:config.revision,pending,interactive:true});
     previous=r.tools.filter(t=>t!=="trend").slice(0,3);
     if(r.cloud)turns=[...turns,{user:q,assistant:Array.from(r.answer).slice(0,1200).join("")}].slice(-3);
     caption.textContent=r.cloud?"云端回答":r.fallback?"已回退":"本地回答";
@@ -191,7 +200,13 @@ async function ask(q){
     const trace=node("small",[r.mode,efforts[r.effort],r.tools.join(" + "),(r.elapsed_ms/1000).toFixed(2)+" s"].filter(Boolean).join(" · "),"trace");
     $("chat").append(trace);$("chat").scrollTop=$("chat").scrollHeight;
     if(r.action==="check")confirmCheck(null);
-    if(r.action==="regression")planRegression(r.plan);
+    if("pending" in r)rememberPlan(r.pending);
+    if(r.job)paintJob(r.job);
+    if(r.action==="regression"){
+      rememberPlan(null);
+      if(r.plan.count>=2&&r.plan.count<=60&&r.plan.interval>=1&&r.plan.interval<=30)rememberPlan(r.plan);
+      planRegression(r.plan,null,true)
+    }
     if(r.action==="compare")await compare();
     if(r.action==="history")view("history");
   }catch(e){caption.textContent="请求未完成";say(e.message)}
@@ -437,10 +452,13 @@ async function chooseModel(profile,editorState){
   panel.append(message,actions);drawChoices();showLevel();await loadModels()
 }
 const targets={usb:"USB 枚举",network:"eth0 链路",cpu:"在线 CPU",disk:"分区空间",temperature:"SoC 温度"};
+rememberPlan(pending);
+$("review-plan").onclick=()=>planRegression(pending,null,true);
+$("cancel-plan").onclick=()=>rememberPlan(null);
 types.regression="自动回归";
 $("filter").add(new Option("自动回归","regression"));
 $("regress").onclick=()=>planRegression();
-function planRegression(plan={targets:Object.keys(targets),count:5,interval:2},baseline=null){
+function planRegression(plan={targets:Object.keys(targets),count:5,interval:2},baseline=null,fromChat=false){
   const el=modal("自动回归计划"),form=node("form",null,"plan"),fields=node("div",null,"targets");
   el.append(form);
   form.append(node("p",baseline?"对照 "+fmt(baseline.utc)+" 的首轮采样，测试项目固定。":"首轮作为基线。仅采集状态，不做压力测试或修改系统。"),fields);
@@ -458,36 +476,46 @@ function planRegression(plan={targets:Object.keys(targets),count:5,interval:2},b
   const count=number("采样轮数 · 2–60",plan.count,2,60),interval=number("间隔秒数 · 1–30",plan.interval,1,30);
   const estimate=node("p"),error=node("p",null,"warning"),bar=node("div",null,"buttons");
   const start=node("button","确认并开始","primary");
+  const selection=()=>({targets:Array.from(fields.querySelectorAll(":checked"),x=>x.value),count:+count.value,interval:+interval.value});
   form.oninput=()=>{
     start.disabled=!fields.querySelector(":checked")||!form.checkValidity();
+    if(fromChat)rememberPlan(start.disabled?null:selection());
     estimate.textContent=start.disabled?"请勾选项目并检查采样范围。":"预计约 "+((count.value-1)*interval.value)+" 秒。出现异常会自动追加一轮复测。"
   };
   form.append(estimate,node("small","关闭网页后板端继续执行。分区可用低于 1 GiB、温度较基线上升 10 °C 时提示复核。"),error,bar);
   bar.append(start);form.oninput();
   form.onsubmit=async e=>{
     e.preventDefault();start.disabled=true;
-    const request={targets:Array.from(fields.querySelectorAll(":checked"),x=>x.value),count:+count.value,interval:+interval.value};
+    const request=selection();
     try{
       const job=await api("regression",{plan:request,baseline:baseline?.run_id||null});
+      rememberPlan(null);
+      say("已启动回归 "+job.id.slice(0,8)+" · "+request.targets.map(k=>targets[k]).join("、")+" · "+request.count+" 轮，间隔 "+request.interval+" 秒。");
       if(form.isConnected)$("modal").close();paintJob(job)
     }catch(err){error.textContent=err.message;start.disabled=false}
   }
 }
-let seenJob="";
+let seenJob="",following="";
 function paintJob(job){
   if(!job)return;
-  const el=$("job"),signature=job.id+"-"+job.done+"-"+job.running;
+  const el=$("job"),signature=job.id+"-"+job.done+"-"+job.running+"-"+job.stopping;
   if(signature===seenJob)return;
   seenJob=signature;el.hidden=false;el.replaceChildren();
   $("regress").disabled=job.running;
   const text=node("div"),bar=node("div",null,"buttons");el.append(text,bar);
   if(job.running){
-    text.append(node("strong","自动回归 · "+job.done+" / "+job.total+" 轮"+(job.retry?" · 已安排复测":"")));
+    following=job.id;
+    text.append(node("strong",(job.stopping?"正在停止":"自动回归")+" · "+job.done+" / "+job.total+" 轮"+(job.retry?" · 已安排复测":"")));
+    if(job.plan)text.append(node("p",job.plan.targets.map(k=>targets[k]).join("、")+" · 间隔 "+job.plan.interval+" 秒 · "+job.id.slice(0,8)));
     const meter=node("progress");meter.max=job.total;meter.value=job.done;text.append(meter);
     bar.append(btn("停止",async()=>{
       try{await api("regression",{stop:job.id})}catch(e){notice(e.message)}
     }))
   }else{
+    if(following===job.id){
+      following="";
+      say(job.error||"任务 "+job.id.slice(0,8)+" · "+job.verdict+" · "+job.reason+"。请点击“查看报告”核对逐轮结果。")
+    }
     text.append(node("strong",job.error||"回归 "+job.verdict+" · "+job.reason));
     if(job.result)bar.append(btn("查看报告",async()=>{
       try{show(await api("runs/"+job.result))}catch(e){notice(e.message)}

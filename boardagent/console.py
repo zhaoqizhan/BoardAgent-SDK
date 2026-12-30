@@ -100,6 +100,7 @@ class Console:
                 if not self.job or self.job["id"] != body["stop"] or not self.job["running"]:
                     raise ValueError()
                 self.stop_job.set()
+                self.job = dict(self.job, stopping=True)
                 return self.job
             if set(body) != {"plan", "baseline"}:
                 raise ValueError()
@@ -111,7 +112,8 @@ class Console:
             if time.monotonic() < self.next_run or not self.action_lock.acquire(False):
                 raise RuntimeError("busy")
             self.stop_job.clear()
-            self.job = dict(id=secrets.token_hex(12), running=True, done=0, total=plan["count"], retry=False)
+            self.job = dict(id=secrets.token_hex(12), running=True, plan=plan,
+                            done=0, total=plan["count"], retry=False)
             try:
                 threading.Thread(target=self._regress, args=(plan, base), daemon=True).start()
             except RuntimeError:
@@ -122,7 +124,8 @@ class Console:
 
     def _regress(self, plan, base):
         def progress(done, total, retry):
-            self.job = dict(self.job, done=done, total=total, retry=retry)
+            with self.job_lock:
+                self.job = dict(self.job, done=done, total=total, retry=retry)
         final = dict(error="采集或保存失败，请检查板端数据和目录权限")
         try:
             result = regression.run(self.board, plan, base, self.stop_job, progress)
