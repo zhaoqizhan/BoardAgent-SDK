@@ -13,6 +13,7 @@ import threading
 import time
 
 from . import __version__
+from . import regression
 from .agent import ask, MODEL
 from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
@@ -48,6 +49,9 @@ class Console:
         self.action_lock = threading.Lock()
         self.next_run = 0
         self.info = None
+        self.job = None
+        self.stop_job = threading.Event()
+        self.job_lock = threading.Lock()
 
     def sample(self, stop):
         while not stop.wait(2):
@@ -64,7 +68,7 @@ class Console:
                 self.history.append(metrics(self.info, self.last_cpu, now))
                 self.last_tick = time.monotonic()
                 self.last_cpu = now
-            return dict(board=self.board, version=__version__, samples=list(self.history),
+            return dict(board=self.board, version=__version__, samples=list(self.history), regression=self.job,
                         inventory=self.info, running=self.action_lock.locked())
 
     def get(self, key):
@@ -89,6 +93,45 @@ class Console:
             except (ValueError, OSError, KeyError, TypeError, AttributeError):
                 continue
         return sorted(rows, key=lambda r: r["utc"], reverse=True)
+
+    def regression(self, body):
+        with self.job_lock:
+            if set(body) == {"stop"}:
+                if not self.job or self.job["id"] != body["stop"] or not self.job["running"]:
+                    raise ValueError()
+                self.stop_job.set()
+                return self.job
+            if set(body) != {"plan", "baseline"}:
+                raise ValueError()
+            plan = regression.validate(body["plan"])
+            base = self.get(body["baseline"]) if body["baseline"] is not None else None
+            if base and (base["kind"] != "regression" or base["verdict"] != "PASS"
+                         or base["metrics"]["plan"]["targets"] != plan["targets"]):
+                raise ValueError()
+            if time.monotonic() < self.next_run or not self.action_lock.acquire(False):
+                raise RuntimeError("busy")
+            self.stop_job.clear()
+            self.job = dict(id=secrets.token_hex(12), running=True, done=0, total=plan["count"], retry=False)
+            try:
+                threading.Thread(target=self._regress, args=(plan, base), daemon=True).start()
+            except RuntimeError:
+                self.job = None
+                self.action_lock.release()
+                raise
+            return self.job
+
+    def _regress(self, plan, base):
+        def progress(done, total, retry):
+            self.job = dict(self.job, done=done, total=total, retry=retry)
+        final = dict(error="采集或保存失败，请检查板端数据和目录权限")
+        try:
+            result = regression.run(self.board, plan, base, self.stop_job, progress)
+            save(result, self.root)
+            final = dict(result=result["run_id"], verdict=result["verdict"], reason=result["reason"])
+        finally:
+            with self.job_lock:
+                self.job = dict(self.job, running=False, **final)
+                self.action_lock.release()
 
     def examine(self, body):
         if (not isinstance(body, dict) or set(body) - {"active", "baseline"}
@@ -161,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
-        if self.path not in ("/api/health", "/api/ask", "/api/providers"):
+        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression"):
             return self.reply(404, {"error": "未知操作"})
         try:
             size = int(self.headers.get("Content-Length", "-1"))
@@ -173,6 +216,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = app.providers.handle(body)
             elif self.path == "/api/ask":
                 result = ask(app, body)
+            elif self.path == "/api/regression":
+                result = app.regression(body)
             else:
                 result = app.examine(body)
         except Changed as error:

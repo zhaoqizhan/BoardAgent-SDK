@@ -19,6 +19,12 @@ def parser():
     cli.add_argument("--out", type=Path, default=Path("runs"), help="结果根目录")
     cli.add_argument("--json", action="store_true", help="打印机器可读结果")
     commands = cli.add_subparsers(dest="command", required=True)
+    from .regression import TARGETS
+    regress = commands.add_parser("regress", help="按固定基线执行多轮只读回归")
+    regress.add_argument("--board", required=True)
+    regress.add_argument("--targets", choices=list(TARGETS), nargs="+", default=list(TARGETS))
+    regress.add_argument("--count", type=int, default=5)
+    regress.add_argument("--interval", type=int, default=2)
     commands.add_parser("demo", help="完全离线的 USB 拔插回放")
     ask_cli = commands.add_parser("ask", help="用自然语言查询当前开发板")
     ask_cli.add_argument("--board", required=True)
@@ -95,7 +101,10 @@ def main(argv=None):
             from .server import serve
             serve(args)
             return 0
-        if args.command == "demo":
+        if args.command == "regress":
+            from .regression import run
+            result = run(args.board, dict(targets=args.targets, count=args.count, interval=args.interval))
+        elif args.command == "demo":
             result = demo(args.out)
         elif args.command == "link":
             result = link(args.board, args.ssh, args.ssh_port, args.ask_password)

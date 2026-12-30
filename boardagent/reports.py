@@ -23,6 +23,18 @@ def render(result):
             rows.append(f"| {safe(name)} | {level} | {safe(msg)} |")
         rows += ["", "INFO 为观测值，SKIP 表示未检测到对应资源。驱动和运行库可见不能证明推理、渲染或音视频功能。",
                  "短时抽测受系统负载及缓存影响。协商速率不代表吞吐量。"]
+    elif result["kind"] == "regression":
+        metrics = result["metrics"]
+        rows += [f'**{result["verdict"]}**　{result["reason"]}', "",
+                 "比较基线　" + (metrics["reference"] or "本次首轮"),
+                 f'采样间隔　{metrics["plan"]["interval"]} 秒', "",
+                 "| 轮次 | UTC | 项目 | 判定 | 观测 |", "|---|---|---|---|---|"]
+        for i, sample in enumerate(metrics["samples"], 1):
+            for label, (level, message) in sample["findings"].items():
+                text = escape(message).replace("|", "｜").replace("\n", " ")
+                name = "追加复测" if sample["retry"] else str(i)
+                rows.append(f'| {name} | {sample["utc"]} | {label} | {level} | {text} |')
+        rows += ["", "只反映采样时刻的状态，未测试传输性能或施加负载。"]
     elif result["kind"] == "scan":
         x = result["inventory"]
         for key, name in (("model", "板型"), ("compatible", "兼容标识"), ("os", "系统"),

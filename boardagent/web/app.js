@@ -75,7 +75,8 @@ function draw(){
 $("period").onchange=draw;window.addEventListener("resize",draw);
 function paint(){
   const s=statusData,x=s.inventory,v=s.samples.at(-1),root=x.filesystems["/"];
-  $("online").textContent=s.running?"体检中":"设备在线";
+  $("online").textContent=s.regression?.running?"回归中":s.running?"体检中":"设备在线";
+  paintJob(s.regression);
   $("alias").textContent=s.board;$("version").textContent="BoardAgent  v"+s.version;
   $("name").textContent=x.model||s.board;$("system").textContent=[x.os,"Linux "+x.kernel,x.mem_total_kib?(x.mem_total_kib/1048576).toFixed(1)+" GiB 内存":null].filter(Boolean).join("　·　");
   $("values").replaceChildren();
@@ -127,7 +128,22 @@ function show(r){
   actions.append(btn("下载 JSON",()=>{
     const a=node("a");a.download=r.run_id+".json";a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:"application/json"}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
   }));el.append(actions);
-  if(r.checks){
+  if(r.kind==="regression"){
+    const m=r.metrics;
+    actions.prepend(btn("再跑一次",()=>planRegression(m.plan),"primary"));
+    if(r.verdict==="PASS")actions.prepend(btn("作为基线复测",()=>planRegression(m.plan,r)));
+    el.append(row("比较基线",m.reference?.slice(0,8)||"本次首轮"),row("采样间隔",m.plan.interval+" 秒"));
+    for(const [name,[level,detail]] of Object.entries(r.checks))el.append(row(name+" · "+level,detail));
+    el.append(node("h3","逐轮证据"));
+    m.samples.forEach((s,i)=>{
+      const details=node("details");
+      details.append(node("summary",(s.retry?"追加复测":"第 "+(i+1)+" 轮")+" · "+new Date(s.utc).toLocaleTimeString()+" · "+
+        [...new Set(Object.values(s.findings).map(f=>f[0]))].join(" / ")));
+      for(const [name,[level,detail]] of Object.entries(s.findings))details.append(row(name+" · "+level,detail));
+      details.append(node("pre",JSON.stringify(s.values,null,2)));el.append(details)
+    });
+    el.append(node("small","只检查采样点，无法排除间隔内的瞬时异常。","footnote"))
+  }else if(r.checks){
     el.append(node("h3",r.active?"主动抽测与系统观测":"系统观测"));
     Object.entries(r.checks).forEach(([name,[lvl,msg]])=>el.append(row(name+" · "+lvl,msg)))
   }else el.append(node("pre",JSON.stringify(r.metrics||r.inventory||r,null,2)))
@@ -175,6 +191,7 @@ async function ask(q){
     const trace=node("small",[r.mode,efforts[r.effort],r.tools.join(" + "),(r.elapsed_ms/1000).toFixed(2)+" s"].filter(Boolean).join(" · "),"trace");
     $("chat").append(trace);$("chat").scrollTop=$("chat").scrollHeight;
     if(r.action==="check")confirmCheck(null);
+    if(r.action==="regression")planRegression(r.plan);
     if(r.action==="compare")await compare();
     if(r.action==="history")view("history");
   }catch(e){caption.textContent="请求未完成";say(e.message)}
@@ -418,5 +435,65 @@ async function chooseModel(profile,editorState){
   actions.append(node("small",draft?"保存配置后生效":"对本板所有设备生效"),
     btn("取消",()=>editorState?editorState.restore():$("modal").close(),"link"),apply);
   panel.append(message,actions);drawChoices();showLevel();await loadModels()
+}
+const targets={usb:"USB 枚举",network:"eth0 链路",cpu:"在线 CPU",disk:"分区空间",temperature:"SoC 温度"};
+types.regression="自动回归";
+$("filter").add(new Option("自动回归","regression"));
+$("regress").onclick=()=>planRegression();
+function planRegression(plan={targets:Object.keys(targets),count:5,interval:2},baseline=null){
+  const el=modal("自动回归计划"),form=node("form",null,"plan"),fields=node("div",null,"targets");
+  el.append(form);
+  form.append(node("p",baseline?"对照 "+fmt(baseline.utc)+" 的首轮采样，测试项目固定。":"首轮作为基线。仅采集状态，不做压力测试或修改系统。"),fields);
+  for(const [key,title] of Object.entries(targets)){
+    const label=node("label"),box=node("input");box.type="checkbox";box.value=key;
+    box.checked=plan.targets.includes(key);box.disabled=!!baseline;
+    label.append(box,node("span",title));fields.append(label)
+  }
+  const params=node("div",null,"params");form.append(params);
+  function number(label,value,min,max){
+    const wrap=node("label",label),input=node("input");
+    Object.assign(input,{type:"number",min,max,value,required:true});
+    wrap.append(input);params.append(wrap);return input
+  }
+  const count=number("采样轮数 · 2–60",plan.count,2,60),interval=number("间隔秒数 · 1–30",plan.interval,1,30);
+  const estimate=node("p"),error=node("p",null,"warning"),bar=node("div",null,"buttons");
+  const start=node("button","确认并开始","primary");
+  form.oninput=()=>{
+    start.disabled=!fields.querySelector(":checked")||!form.checkValidity();
+    estimate.textContent=start.disabled?"请勾选项目并检查采样范围。":"预计约 "+((count.value-1)*interval.value)+" 秒。出现异常会自动追加一轮复测。"
+  };
+  form.append(estimate,node("small","关闭网页后板端继续执行。分区可用低于 1 GiB、温度较基线上升 10 °C 时提示复核。"),error,bar);
+  bar.append(start);form.oninput();
+  form.onsubmit=async e=>{
+    e.preventDefault();start.disabled=true;
+    const request={targets:Array.from(fields.querySelectorAll(":checked"),x=>x.value),count:+count.value,interval:+interval.value};
+    try{
+      const job=await api("regression",{plan:request,baseline:baseline?.run_id||null});
+      if(form.isConnected)$("modal").close();paintJob(job)
+    }catch(err){error.textContent=err.message;start.disabled=false}
+  }
+}
+let seenJob="";
+function paintJob(job){
+  if(!job)return;
+  const el=$("job"),signature=job.id+"-"+job.done+"-"+job.running;
+  if(signature===seenJob)return;
+  seenJob=signature;el.hidden=false;el.replaceChildren();
+  $("regress").disabled=job.running;
+  const text=node("div"),bar=node("div",null,"buttons");el.append(text,bar);
+  if(job.running){
+    text.append(node("strong","自动回归 · "+job.done+" / "+job.total+" 轮"+(job.retry?" · 已安排复测":"")));
+    const meter=node("progress");meter.max=job.total;meter.value=job.done;text.append(meter);
+    bar.append(btn("停止",async()=>{
+      try{await api("regression",{stop:job.id})}catch(e){notice(e.message)}
+    }))
+  }else{
+    text.append(node("strong",job.error||"回归 "+job.verdict+" · "+job.reason));
+    if(job.result)bar.append(btn("查看报告",async()=>{
+      try{show(await api("runs/"+job.result))}catch(e){notice(e.message)}
+    },"primary"));
+    bar.append(btn("收起",()=>el.hidden=true,"link"));
+    refresh().catch(e=>notice(e.message))
+  }
 }
 connect();
