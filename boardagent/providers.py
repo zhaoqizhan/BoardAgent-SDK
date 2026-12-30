@@ -123,12 +123,23 @@ def request(profile, path, payload=None, timeout=18):
         conn.close()
 
 
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
 def complete(profile, system, messages, timeout=18):
     payload = {"model": profile["model"], "max_tokens": 1536}
     try:
         if profile["protocol"] == "responses":
-            result = request(profile, "/responses", dict(model=profile["model"], instructions=system,
-                             input=messages, max_output_tokens=1536, store=False, stream=False), timeout)
+            payload = dict(model=profile["model"], instructions=system, input=messages,
+                           max_output_tokens=1536, store=False, stream=False)
+            effort = profile.get("effort")
+            if effort:
+                payload["reasoning"] = {"effort": effort}
+                payload["max_output_tokens"] = 4096
+            result = request(profile, "/responses", payload, timeout)
+            reasoning = result.get("reasoning")
+            if effort and isinstance(reasoning, dict) and reasoning.get("effort", effort) != effort:
+                raise ProviderError("网关返回的推理档位不同，请改用默认档")
             if result.get("status", "completed") != "completed":
                 raise ProviderError("Responses 未完成回答")
             text = "\n".join(part["text"] for item in result["output"] if item["type"] == "message"
@@ -172,6 +183,8 @@ def validate(data, old=None, listing=False, gateway=None):
         key = old["key"]
     if not re.fullmatch(r"[!-~]{6,2048}", key) or any(key in v for v in profile.values()):
         raise ProviderError("请仅在 API Key 栏输入有效密钥")
+    if old and old.get("effort") and all(old[k] == profile[k] for k in ("base", "protocol", "model")):
+        profile["effort"] = old["effort"]
     return dict(profile, key=key)
 
 
@@ -186,7 +199,7 @@ class Profiles:
 
     def public(self):
         with self.lock:
-            rows = [dict(id=i, **{k: p[k] for k in ("name", "base", "protocol", "model")})
+            rows = [dict(id=i, effort=p.get("effort", ""), **{k: p[k] for k in ("name", "base", "protocol", "model")})
                     for i, p in self.data["profiles"].items()]
             return dict(profiles=rows, active=self.data["active"], mode=self.data["mode"],
                         revision=self.data["revision"])
@@ -222,6 +235,22 @@ class Profiles:
             mode, active = self.data["mode"], self.data["active"]
             if not isinstance(uid, str) or (uid and uid not in rows):
                 raise ProviderError("找不到该配置")
+            if op == "tune" and uid and uid == active:
+                profile = rows[uid].copy()
+                model = field(body, "model", 160)
+                effort = body.get("effort", "")
+                if profile["key"] in model or (effort != "" and (
+                        profile["protocol"] != "responses" or effort not in EFFORTS)):
+                    raise ProviderError("模型或推理强度无效")
+                profile["model"] = model
+                if effort:
+                    profile["effort"] = effort
+                else:
+                    profile.pop("effort", None)
+                if profile == rows[uid]:
+                    return self.public()
+                rows[uid] = profile
+                return self.save(rows, mode, active)
             if op == "switch":
                 mode = body.get("mode")
                 if mode not in ("local", "hybrid", "cloud") or (mode != "local" and not uid):

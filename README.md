@@ -47,6 +47,11 @@ cd /userdata/BoardAgent
 python3 boardagent.pyz --json ask --board rk3588-01 --use-profile '分析当前温度趋势，说明还需要什么测试'
 ```
 
+### v0.5.2 快捷切换模型与推理强度
+
+启用云端配置后，点击板端助手上方的当前模型名，搜索或刷新网关模型列表，选择模型后点「应用」。保留当前 API 地址、密钥和混合或云端优先模式。仅本地时点击同一位置会打开配置管理。切换后清空随下一次请求发送的历史上下文，设置由整台板共用。
+
+Responses 配置支持「低、中、高、超高、最高」五档，分别发送 `low`、`medium`、`high`、`xhigh` 和 `max`。选择新模型或点击「恢复默认」后，省略 `reasoning.effort`。网关没有提供每个模型的档位清单，具体支持范围请参考[推理参数说明](https://developers.openai.com/api/docs/guides/reasoning)及实际网关响应。如果指定档位被拒绝，请恢复默认。
 ### v0.5.1 自建 Responses 网关
 
 在编辑器选择「OpenAI Responses」，填入 Base URL 和模型 ID。板端使用 Bearer 认证，按需请求 `/models`，问答使用非流式 `/responses`，设置 `store=false`。网关需支持文本输出。该适配只接入模型问答，不执行 Codex 客户端的沙箱、搜索或图片生成配置。

@@ -208,7 +208,8 @@ def diagnose(app, state, profile, q, turns, revision, previous):
     if not initial and re.search("这|那|刚才|正常吗|够用吗|原因呢|怎么办|为什么", q):
         initial = [k for k in previous if k in labels]
     observe(initial[:3])
-    deadline = monotonic() + 50
+    extended = profile.get("effort") in ("high", "xhigh", "max")
+    deadline = monotonic() + (110 if extended else 50)
     for step in range(3):
         app.providers.selection(revision)
         remaining = deadline - monotonic()
@@ -218,7 +219,7 @@ def diagnose(app, state, profile, q, turns, revision, previous):
         if step == 2:
             content += '\n请立即返回 {"answer":"结论和依据"}，不能再查工具。'
         messages.append(dict(role="user", content=content))
-        raw = complete(profile, system, messages, timeout=min(18, remaining))
+        raw = complete(profile, system, messages, timeout=min(60 if extended else 18, remaining))
         app.providers.selection(revision)
         try:
             result = json.loads(re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", raw))
@@ -261,7 +262,7 @@ def ask(app, body):
         if profile and use_cloud(mode, q, previous):
             try:
                 text, evidence = diagnose(app, state, profile, q, body.get("turns", []), revision, previous)
-                return dict(answer=text, tools=list(evidence), action=None, cloud=True,
+                return dict(answer=text, tools=list(evidence), action=None, cloud=True, effort=profile.get("effort"),
                             mode="云端 · " + profile["name"] + " / " + profile["model"], evidence=evidence,
                             observed_at=state["samples"][-1]["time"], elapsed_ms=round(1000*(monotonic()-start)))
             except Changed:

@@ -58,6 +58,30 @@ class CloudTests(TestCase):
         with self.assertRaises(api.ProviderError):
             self.update("test", profile=data)
 
+    @patch("boardagent.providers.request")
+    def test_tune(self, request):
+        profile = dict(self.profile, protocol="responses")
+        self.update("save", profile=profile, id=self.uid)
+        rev = self.update("switch", mode="cloud", id=self.uid)["revision"]
+        with self.assertRaises(api.ProviderError):
+            self.update("tune", id=self.uid, model="b", effort="unlimited")
+        result = self.update("tune", id=self.uid, model="b", effort="high")
+        self.assertNotIn(profile["key"], str(result))
+        self.assertEqual(result["profiles"][0]["effort"], "high")
+        with self.assertRaises(api.Changed):
+            self.settings.selection(rev)
+        mode, saved = api.Profiles(self.path).selection(result["revision"])
+        self.assertEqual(mode, "cloud")
+        self.assertEqual(saved["key"], profile["key"])
+        request.return_value = dict(output=[dict(type="message", content=[dict(type="output_text", text="OK")])])
+        api.complete(saved, "test", [])
+        payload = request.call_args.args[2]
+        self.assertEqual(payload["reasoning"], {"effort": "high"})
+        self.assertEqual(payload["model"], "b")
+        reset = self.update("tune", id=self.uid, model="c", effort="")
+        api.complete(self.settings.selection(reset["revision"])[1], "test", [])
+        self.assertNotIn("reasoning", request.call_args.args[2])
+
     def test_profiles(self):
         self.assertNotIn(self.profile["key"], json.dumps(self.settings.public()))
         self.assertEqual(self.settings.public()["mode"], "local")

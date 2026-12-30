@@ -11,7 +11,7 @@ function notice(message){
   clearTimeout(lastError);lastError=setTimeout(()=>$("notice").hidden=true,5000)
 }
 async function api(path,data){
-  const timeout=path==="ask"?75000:path==="providers"?25000:14000;
+  const timeout=path==="ask"?140000:path==="providers"?25000:14000;
   const res=await fetch("/api/"+path,{method:data?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(timeout)});
   const value=await res.json();
   if(!res.ok){if(res.status===401)signOut();throw Error(value.error||"请求失败")}
@@ -159,7 +159,7 @@ async function ask(q){
   if(/^(查看)?(外设|设备列表)$/.test(q))return view("devices");
   asking=true;
   const input=$("message"),caption=$("engine");
-  input.disabled=$("switcher").disabled=true;caption.textContent="正在查询…";
+  input.disabled=$("switcher").disabled=$("current").disabled=true;caption.textContent="正在查询…";
   try{
     const r=await api("ask",{question:q,previous,turns,revision:config.revision});
     previous=r.tools.filter(t=>t!=="trend").slice(0,3);
@@ -172,13 +172,13 @@ async function ask(q){
       data.append(node("summary","查看本轮板端观测"),node("pre",Object.values(r.evidence).join("\n")));
       $("chat").append(data)
     }
-    const trace=node("small",[r.mode,r.tools.join(" + "),(r.elapsed_ms/1000).toFixed(2)+" s"].filter(Boolean).join(" · "),"trace");
+    const trace=node("small",[r.mode,efforts[r.effort],r.tools.join(" + "),(r.elapsed_ms/1000).toFixed(2)+" s"].filter(Boolean).join(" · "),"trace");
     $("chat").append(trace);$("chat").scrollTop=$("chat").scrollHeight;
     if(r.action==="check")confirmCheck(null);
     if(r.action==="compare")await compare();
     if(r.action==="history")view("history");
   }catch(e){caption.textContent="请求未完成";say(e.message)}
-  finally{input.disabled=$("switcher").disabled=false;asking=false}
+  finally{input.disabled=$("switcher").disabled=$("current").disabled=false;asking=false}
 }
 $("ask").onsubmit=e=>{e.preventDefault();ask($("message").value.trim());$("message").value=""};
 $("suggest").onclick=e=>{if(e.target.tagName==="BUTTON")ask(e.target.textContent)};
@@ -195,7 +195,8 @@ function setConfig(data){
   if(config?.revision!==data.revision){turns=[];previous=[];$("engine").textContent="就绪"}
   config={...config,...data};
   const active=config.profiles.find(p=>p.id===config.active);
-  $("current").textContent=modes[config.mode]+" · "+(active?active.name+" / "+active.model:config.local);
+  $("current").textContent=[modes[config.mode],active?modelName(active.model):config.local,
+    active?.protocol==="responses"?(efforts[active.effort]||"默认"):null].filter(Boolean).join(" · ")+" ▾";
   $("current").title=$("current").textContent;
 }
 $("switcher").onclick=async()=>{
@@ -299,5 +300,98 @@ function editor(p={}){
   const bar=node("div",null,"buttons");
   bar.append(btn("返回",profiles,"link"),btn("测试连接",()=>probe("test")),btn("保存配置",()=>updateProfile(collect("save"),info),"primary"));
   el.append(node("small","仅向你信任的地址提交密钥。测试连接会发送一次简短请求，可能计费。保存后需在列表启用。","footnote"),info,bar)
+}
+const efforts={low:"低",medium:"中",high:"高",xhigh:"超高",max:"最高"};
+function modelName(id){
+  return id.replace(/^gpt-(\d+(?:\.\d+)?)-(astra|sol|terra|luna)$/i,
+    (_,n,family)=>n+" "+family[0].toUpperCase()+family.slice(1))
+}
+$("current").onclick=async()=>{
+  try{
+    setConfig(await api("providers"));
+    const active=config.profiles.find(p=>p.id===config.active);
+    if(active)chooseModel(active);else profiles()
+  }catch(e){notice(e.message)}
+};
+async function chooseModel(profile){
+  const revision=config.revision;
+  const el=modal("选择模型"),panel=node("div",null,"picker");
+  el.append(panel);
+  const info=node("small",profile.name+" · "+modes[config.mode]),search=node("input");
+  search.type="search";search.placeholder="搜索名称或模型 ID";search.setAttribute("aria-label","搜索模型");
+  const list=node("div",null,"choices"),message=node("p");
+  message.setAttribute("role","status");
+  const refresh=btn("刷新列表",loadModels,"link");
+  const head=node("div",null,"heading");
+  head.append(info,refresh);panel.append(head,search,list);
+  let selected=profile.model,effort=profile.effort||"",ids=[selected];
+  const current=node("strong"),range=node("input"),value=node("strong");
+  const levels=Object.keys(efforts);
+  function showLevel(){
+    current.textContent=modelName(selected);
+    range.value=effort?levels.indexOf(effort):2;
+    range.setAttribute("aria-valuetext",efforts[effort]||"默认");
+    value.textContent=efforts[effort]||"默认";
+    range.classList.toggle("auto",!effort);
+    for(const b of ticks.children)b.classList.toggle("chosen",b.dataset.level===effort)
+  }
+  const ticks=node("div",null,"ticks");
+  function drawChoices(){
+    list.replaceChildren();
+    const q=search.value.trim().toLowerCase();
+    const filtered=ids.filter(id=>(id+" "+modelName(id)).toLowerCase().includes(q));
+    for(const id of filtered){
+      const button=btn(modelName(id),()=>{
+        if(selected!==id){
+          selected=id;effort=id===profile.model?profile.effort||"":"";
+          showLevel();highlight()
+        }
+      });
+      button.dataset.id=id;button.title=id;list.append(button)
+    }
+    if(!filtered.length)list.append(node("small","没有匹配的模型"));
+    highlight()
+  }
+  function highlight(){
+    for(const b of list.querySelectorAll("button"))b.setAttribute("aria-pressed",b.dataset.id===selected)
+  }
+  async function loadModels(){
+    refresh.disabled=true;refresh.textContent="读取中…";message.textContent="";
+    try{
+      const result=await api("providers",{op:"models",id:profile.id,revision,profile});
+      ids=[...new Set([profile.model,...result.models.filter(id=>!/(^|[-/])(image|audio|realtime|embedding|tts|whisper|auto-review)(-|$)/i.test(id))])];
+      ids.sort((a,b)=>b.localeCompare(a,"en",{numeric:true}));
+      drawChoices();
+      list.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest"})
+    }catch(e){feedback(message,e.message+"，仍可调整当前模型。",true)}
+    finally{refresh.disabled=false;refresh.textContent="刷新列表"}
+  }
+  search.oninput=drawChoices;
+  const setting=node("div",null,"intensity"),top=node("div",null,"heading");
+  top.append(current,value);setting.append(top);panel.append(setting);
+  if(profile.protocol==="responses"){
+    range.type="range";range.min=0;range.max=levels.length-1;range.step=1;range.id="effort";
+    range.setAttribute("aria-label","推理强度");
+    range.oninput=()=>{effort=levels[range.value];showLevel()};
+    for(const k of levels){
+      const b=btn(efforts[k],()=>{effort=k;showLevel()});
+      b.dataset.level=k;ticks.append(b)
+    }
+    top.prepend(node("span","推理强度"));
+    top.append(btn("恢复默认",()=>{effort="";showLevel()},"link"));
+    setting.append(range,ticks);
+    panel.append(node("small","默认由网关决定。高档位可能增加耗时和费用，部分模型仅支持特定档位。"))
+  }else value.hidden=true;
+  const actions=node("div",null,"buttons");
+  const apply=btn("应用",async()=>{
+    panel.inert=true;
+    try{
+      const data=await api("providers",{op:"tune",revision,id:profile.id,model:selected,effort});
+      setConfig(data);if(panel.isConnected)$("modal").close()
+    }catch(e){feedback(message,e.message,true)}
+    finally{panel.inert=false}
+  },"primary");
+  actions.append(node("small","对本板所有设备生效"),btn("取消",()=>$("modal").close(),"link"),apply);
+  panel.append(message,actions);drawChoices();showLevel();await loadModels()
 }
 connect();
