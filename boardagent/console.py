@@ -13,7 +13,8 @@ import threading
 import time
 
 from . import __version__
-from .agent import ask
+from .agent import ask, MODEL
+from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
 from .probe import collect
 from .reports import save
@@ -38,8 +39,9 @@ def metrics(info, before, now):
 
 
 class Console:
-    def __init__(self, board, root):
+    def __init__(self, board, root, keys=None):
         self.board, self.root = board, Path(root)
+        self.providers = Profiles(keys / "providers.json") if keys else None
         self.history = deque(maxlen=300)
         self.last_cpu = read_cpu()
         self.sample_lock = threading.Lock()
@@ -143,6 +145,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         app = self.server.app
+        if self.path == "/api/providers" and app.providers:
+            return self.reply(200, dict(app.providers.public(), local=MODEL))
         if self.path == "/api/status":
             return self.reply(200, app.status())
         if self.path == "/api/runs":
@@ -157,14 +161,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
-        if self.path not in ("/api/health", "/api/ask"):
+        if self.path not in ("/api/health", "/api/ask", "/api/providers"):
             return self.reply(404, {"error": "未知操作"})
         try:
             size = int(self.headers.get("Content-Length", "-1"))
-            if not 0 < size <= 2048 or self.headers.get_content_type() != "application/json":
+            if not 0 < size <= 32768 or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             body = json.loads(self.rfile.read(size))
-            result = ask(self.server.app,body) if self.path == "/api/ask" else self.server.app.examine(body)
+            app = self.server.app
+            if self.path == "/api/providers":
+                result = app.providers.handle(body)
+            elif self.path == "/api/ask":
+                result = ask(app, body)
+            else:
+                result = app.examine(body)
+        except Changed as error:
+            return self.reply(409, {"error": str(error)})
+        except ProviderError as error:
+            return self.reply(400, {"error": str(error)})
         except RuntimeError:
             return self.reply(429, {"error": "测试正在进行或冷却中，请稍后重试"})
         except (ValueError, TypeError, KeyError, AttributeError, OSError):
@@ -207,7 +221,7 @@ def serve(args):
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(args.keys / "cert.pem", args.keys / "key.pem")
     with Server((str(ip), args.port), Handler) as server:
-        server.app = Console(args.board, args.out)
+        server.app = Console(args.board, args.out, args.keys)
         server.tls, server.token = tls, token
         print(f"BoardAgent {'https' if tls else 'http'}://{ip}:{args.port}  访问码文件 {path}", flush=True)
         stop = threading.Event()

@@ -1,0 +1,219 @@
+"""Board-owned cloud profiles. Never expose credentials or raw upstream errors."""
+import http.client
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import ssl
+import tempfile
+import threading
+from time import monotonic
+from urllib.parse import urlsplit
+
+
+class ProviderError(ValueError):
+    """Safe to display to the console."""
+
+
+class Changed(ProviderError):
+    pass
+
+
+def endpoint(base):
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[\w./~-]*)?", base, re.ASCII):
+        raise ProviderError("请填写公网 HTTPS Base URL，去掉参数和凭据")
+    url = urlsplit(base)
+    if (not url.hostname or "." not in url.hostname or url.port == 0
+            or ".." in url.path or url.path.endswith(("/chat/completions", "/messages", "/models"))):
+        raise ProviderError("请核对 Base URL，不需要填写具体接口路径")
+    try:
+        addr = ipaddress.ip_address(url.hostname)
+    except ValueError:
+        return url
+    check_public(addr)
+    return url
+
+
+def check_public(addr):
+    if not addr.is_global or addr.is_multicast or addr.is_reserved:
+        raise ProviderError("云端接口仅允许公网地址")
+
+
+class PublicHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        # Resolve once and connect to the checked address, preserving TLS hostname checks.
+        candidates = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        for _, _, _, _, peer in candidates:
+            addr = ipaddress.ip_address(peer[0])
+            check_public(getattr(addr, "ipv4_mapped", None) or addr)
+        end = monotonic() + self.timeout
+        for family, kind, proto, _, peer in candidates:
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.settimeout(max(.1, end - monotonic()))
+                sock.connect(peer)
+            except OSError:
+                sock.close()
+                if monotonic() >= end:
+                    break
+                continue
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+            return
+        raise OSError("connection failed")
+
+
+def request(profile, path, payload=None, timeout=18):
+    url = endpoint(profile["base"])
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if profile["protocol"] == "anthropic":
+        headers.update({"x-api-key": profile["key"], "anthropic-version": "2023-06-01"})
+    else:
+        headers["Authorization"] = "Bearer " + profile["key"]
+    conn = PublicHTTPS(url.hostname, url.port, timeout=timeout, context=ssl.create_default_context())
+    try:
+        conn.request("POST" if payload else "GET", url.path + path,
+                     json.dumps(payload).encode() if payload else None, headers)
+        with conn.getresponse() as response:
+            code = response.status
+            if code != 200:
+                hint = {401: "密钥无效", 403: "无权限", 404: "请核对接口路径和模型",
+                        429: "限流或额度不足"}.get(code, "请核对端点、模型和协议")
+                raise ProviderError(f"云端 HTTP {code}，{hint}")
+            raw = response.read(1048577)
+            if len(raw) > 1048576:
+                raise ProviderError("云端响应过大")
+            result = json.loads(raw)
+            if not isinstance(result, dict) or profile["key"] in json.dumps(result, ensure_ascii=False):
+                raise ProviderError("云端响应无效")
+            return result
+    except ProviderError:
+        raise
+    except (OSError, ValueError, http.client.HTTPException, RecursionError):
+        raise ProviderError("云端连接或响应异常，请检查网络、证书和接口") from None
+    finally:
+        conn.close()
+
+
+def complete(profile, system, messages, timeout=18):
+    payload = {"model": profile["model"], "max_tokens": 1536}
+    try:
+        if profile["protocol"] == "anthropic":
+            payload.update(system=system, messages=messages)
+            result = request(profile, "/messages", payload, timeout)
+            text = "\n".join(b["text"] for b in result["content"] if b["type"] == "text")
+        else:
+            if urlsplit(profile["base"]).hostname == "api.openai.com":
+                payload["max_completion_tokens"] = payload.pop("max_tokens")
+            payload.update(messages=[dict(role="system", content=system)] + messages)
+            result = request(profile, "/chat/completions", payload, timeout)
+            text = result["choices"][0]["message"]["content"]
+        if isinstance(text, str) and 0 < len(text.strip()) <= 8000:
+            return text.strip()
+    except (KeyError, IndexError, TypeError):
+        pass
+    raise ProviderError("模型未返回可用文本，请检查协议和模型名称")
+
+
+def field(data, key, limit, optional=False):
+    value = data.get(key, "")
+    if not isinstance(value, str) or len(value) > limit or not value.isprintable():
+        raise ProviderError("配置字段格式无效")
+    if not optional and not value.strip():
+        raise ProviderError("请填写完整配置")
+    return value.strip()
+
+
+def validate(data, old=None, listing=False):
+    profile = dict(name=field(data, "name", 50), base=field(data, "base", 300).rstrip("/"),
+                   protocol=field(data, "protocol", 12), model=field(data, "model", 160, listing))
+    endpoint(profile["base"])
+    if profile["protocol"] not in ("openai", "anthropic"):
+        raise ProviderError("不支持此接口协议")
+    key = field(data, "key", 2048, True)
+    if not key and old:
+        if any(profile[k] != old[k] for k in ("base", "protocol")):
+            raise ProviderError("地址或协议变更后必须重新输入密钥")
+        key = old["key"]
+    if not re.fullmatch(r"[!-~]{6,2048}", key) or any(key in v for v in profile.values()):
+        raise ProviderError("请仅在 API Key 栏输入有效密钥")
+    return dict(profile, key=key)
+
+
+class Profiles:
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.RLock()
+        self.data = dict(mode="local", active="", profiles={}, revision="initial")
+        if path.exists():
+            self.data = json.loads(path.read_text(encoding="utf8"))
+
+    def public(self):
+        with self.lock:
+            rows = [dict(id=i, **{k: p[k] for k in ("name", "base", "protocol", "model")})
+                    for i, p in self.data["profiles"].items()]
+            return dict(profiles=rows, active=self.data["active"], mode=self.data["mode"],
+                        revision=self.data["revision"])
+
+    def selection(self, revision):
+        with self.lock:
+            if revision != self.data["revision"]:
+                raise Changed("其他页面已更新模型配置，请刷新后重试")
+            return self.data["mode"], self.data["profiles"].get(self.data["active"])
+
+    def save(self, profiles, mode, active):
+        data = dict(mode=mode, active=active, profiles=profiles, revision=secrets.token_hex(12))
+        self.path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".profiles-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf8") as f:
+                json.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        self.data = data
+        return self.public()
+
+    def handle(self, body):
+        with self.lock:
+            self.selection(body.get("revision"))
+            op, uid = body.get("op"), body.get("id", "")
+            rows = self.data["profiles"].copy()
+            mode, active = self.data["mode"], self.data["active"]
+            if not isinstance(uid, str) or (uid and uid not in rows):
+                raise ProviderError("找不到该配置")
+            if op == "switch":
+                mode = body.get("mode")
+                if mode not in ("local", "hybrid", "cloud") or (mode != "local" and not uid):
+                    raise ProviderError("请先选择一个云端配置")
+                return self.save(rows, mode, uid if mode != "local" else "")
+            if op == "delete" and uid:
+                del rows[uid]
+                if uid == active:
+                    mode, active = "local", ""
+                return self.save(rows, mode, active)
+            if op not in ("save", "test", "models"):
+                raise ProviderError("未知配置操作")
+            profile = validate(body["profile"], rows.get(uid), op == "models")
+            if op == "save":
+                if not uid and len(rows) >= 32:
+                    raise ProviderError("最多保存 32 组云端配置")
+                if uid and uid == active and rows[uid] != profile:
+                    mode, active = "local", ""
+                rows[uid or secrets.token_hex(10)] = profile
+                return self.save(rows, mode, active)
+
+        # Do not hold the settings lock during network I/O.
+        if op == "test":
+            start = monotonic()
+            complete(profile, "Respond briefly.", [dict(role="user", content="Reply OK")])
+            return dict(ms=round((monotonic() - start) * 1000))
+        items = request(profile, "/models").get("data")
+        if not isinstance(items, list):
+            raise ProviderError("无法获取模型列表，可手动输入模型 ID")
+        return {"models": sorted({x["id"] for x in items if isinstance(x, dict)
+                                   and isinstance(x.get("id"), str) and 0 < len(x["id"]) <= 160})[:1000]}

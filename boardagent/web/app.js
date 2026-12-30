@@ -11,7 +11,8 @@ function notice(message){
   clearTimeout(lastError);lastError=setTimeout(()=>$("notice").hidden=true,5000)
 }
 async function api(path,data){
-  const res=await fetch("/api/"+path,{method:data?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(14000)});
+  const timeout=path==="ask"?75000:path==="providers"?25000:14000;
+  const res=await fetch("/api/"+path,{method:data?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(timeout)});
   const value=await res.json();
   if(!res.ok){if(res.status===401)signOut();throw Error(value.error||"请求失败")}
   return value
@@ -26,7 +27,7 @@ $("login").onsubmit=e=>{e.preventDefault();token=$("code").value.trim();connect(
 async function connect(){
   if(!token)return signOut();
   try{
-    statusData=await api("status");await refresh();
+    statusData=await api("status");await refresh();setConfig(await api("providers"));
     sessionStorage.setItem("access",token);$("login").hidden=true;$("code").value="";
     document.querySelector("main").hidden=document.querySelector("nav").hidden=$("logout").hidden=false;
     paint();clearInterval(timer);timer=setInterval(poll,2100)
@@ -79,7 +80,7 @@ function paint(){
   $("name").textContent=x.model||s.board;$("system").textContent=[x.os,"Linux "+x.kernel,x.mem_total_kib?(x.mem_total_kib/1048576).toFixed(1)+" GiB 内存":null].filter(Boolean).join("　·　");
   $("values").replaceChildren();
   for(const [label,n,unit] of [["CPU 使用率",v.cpu,"%"],["内存使用率",v.mem,"%"],["SoC 温度",v.temp,"°C"],["根分区可用",root?root.free_mib/1024:null,"GiB"]]){
-    const tile=node("div",null,"stat"),bar=node("div"),line=node("i");line.style.width=Math.min(100,Math.max(0,(unit==="GiB"?100*root.free_mib/root.total_mib:n)||0))+"%";
+    const tile=node("div",null,"stat"),bar=node("div"),line=node("i");line.style.width=Math.min(100,Math.max(0,(unit==="GiB"&&root?100*root.free_mib/root.total_mib:n)||0))+"%";
     bar.append(line);tile.append(node("p",label),node("strong",n==null?"—":n.toFixed(1)),node("small",unit),bar);$("values").append(tile)
   }
   $("tick").textContent="采样于 "+fmt(v.time*1000);draw();
@@ -151,27 +152,151 @@ async function compare(){
   try{await refresh();const last=runs.find(r=>r.kind==="health");if(last)confirmCheck(last);else notice("请先运行一次体检")}catch(e){notice(e.message)}
 }
 $("test").onclick=()=>confirmCheck(null);$("compare").onclick=compare;
-let previous=[],asking=false;
+let previous=[],turns=[],asking=false,config;
 async function ask(q){
   if(!q||asking)return;
   say(q,"question");
   if(/^(查看)?(外设|设备列表)$/.test(q))return view("devices");
   asking=true;
   const input=$("message"),caption=$("engine");
-  input.disabled=true;caption.textContent="正在查询…";
+  input.disabled=$("switcher").disabled=true;caption.textContent="正在查询…";
   try{
-    const r=await api("ask",{question:q,previous});
-    previous=r.tools;
-    caption.textContent=r.mode;
+    const r=await api("ask",{question:q,previous,turns,revision:config.revision});
+    previous=r.tools.filter(t=>t!=="trend").slice(0,3);
+    if(r.cloud)turns=[...turns,{user:q,assistant:Array.from(r.answer).slice(0,1200).join("")}].slice(-3);
+    caption.textContent=r.cloud?"云端回答":r.fallback?"已回退":"本地回答";
+    if(r.fallback)say(r.fallback+"，本次已回退到本地。","warning");
     say(r.answer);
-    const trace=node("small",r.mode+" · "+r.tools.join(" + ")+" · "+(r.elapsed_ms/1000).toFixed(2)+" s","trace");
+    if(r.cloud&&r.tools.length){
+      const data=node("details");
+      data.append(node("summary","查看本轮板端观测"),node("pre",Object.values(r.evidence).join("\n")));
+      $("chat").append(data)
+    }
+    const trace=node("small",[r.mode,r.tools.join(" + "),(r.elapsed_ms/1000).toFixed(2)+" s"].filter(Boolean).join(" · "),"trace");
     $("chat").append(trace);$("chat").scrollTop=$("chat").scrollHeight;
     if(r.action==="check")confirmCheck(null);
     if(r.action==="compare")await compare();
     if(r.action==="history")view("history");
   }catch(e){caption.textContent="请求未完成";say(e.message)}
-  finally{input.disabled=false;asking=false}
+  finally{input.disabled=$("switcher").disabled=false;asking=false}
 }
 $("ask").onsubmit=e=>{e.preventDefault();ask($("message").value.trim());$("message").value=""};
 $("suggest").onclick=e=>{if(e.target.tagName==="BUTTON")ask(e.target.textContent)};
+const modes={local:"仅本地",hybrid:"混合",cloud:"云端优先"};
+const presets={
+  "DeepSeek":"https://api.deepseek.com",
+  "通义千问":"https://dashscope.aliyuncs.com/compatible-mode/v1",
+  "OpenAI":"https://api.openai.com/v1",
+  "Claude":"https://api.anthropic.com/v1",
+  "Gemini":"https://generativelanguage.googleapis.com/v1beta/openai",
+  "自定义":""
+};
+function setConfig(data){
+  if(config?.revision!==data.revision){turns=[];previous=[];$("engine").textContent="就绪"}
+  config={...config,...data};
+  const active=config.profiles.find(p=>p.id===config.active);
+  $("current").textContent=modes[config.mode]+" · "+(active?active.name+" / "+active.model:config.local);
+  $("current").title=$("current").textContent;
+}
+$("switcher").onclick=async()=>{
+  try{setConfig(await api("providers"));profiles()}
+  catch(e){notice(e.message)}
+};
+$("modal").addEventListener("close",()=>$("detail").replaceChildren());
+function feedback(el,text,bad=false){
+  el.textContent=text;el.className=bad?"warning":"feedback";
+}
+async function updateProfile(data,info){
+  const panel=info.parentElement;
+  panel.inert=true;
+  try{
+    const result=await api("providers",{...data,revision:config.revision});
+    if(!info.isConnected)return;
+    setConfig(result);
+    profiles()
+  }catch(e){feedback(info,e.message,true)}
+  finally{panel.inert=false}
+}
+function profiles(){
+  const el=modal("模型切换"),info=node("p");
+  const local=node("div",null,"provider");
+  local.append(node("strong",config.local),node("small","板端模型 · 无需联网"));
+  if(config.mode==="local"){
+    local.classList.add("active");local.append(node("span","当前 · 仅本地","tag PASS"))
+  }else local.append(btn("切回本地",()=>updateProfile({op:"switch",mode:"local"},info)));
+  const head=node("div",null,"heading cloud-head");
+  head.append(node("h2","云端 API"),btn("＋ 添加配置",()=>editor(),"primary"));
+  el.append(local,head,node("p","混合模式优先在板端处理简单查询，复杂问题交给云端。云端优先会将普通问答交给选中的模型。体检和对比仍需手动确认。"),info);
+  if(!config.profiles.length)el.append(node("div","添加一个服务商和模型，即可启用混合模式。","empty"));
+  for(const p of config.profiles){
+    const card=node("div",null,"provider"),bar=node("div",null,"buttons");
+    card.append(node("strong",p.name),node("small",p.model),node("small",p.base));
+    if(config.active===p.id){
+      card.classList.add("active");card.append(node("span","当前 · "+modes[config.mode],"tag PASS"))
+    }
+    for(const mode of ["hybrid","cloud"]){
+      if(config.active===p.id&&config.mode===mode)continue;
+      bar.append(btn(mode==="hybrid"?"启用混合":modes[mode],()=>{
+        if(confirm("在这台板上启用"+modes[mode]+"？\n"+p.name+" · "+p.model+"\n"+p.base+
+          "\n云端会接收问题、最近 3 轮云端对话及所需的板端观测。每次提问最多请求 3 次，可能产生费用。")){
+          updateProfile({op:"switch",mode,id:p.id},info)
+        }
+      },mode==="hybrid"?"primary":""))
+    }
+    bar.append(btn("编辑",()=>editor(p),"link"),btn("删除",()=>{
+      if(confirm("删除配置「"+p.name+"」和保存的密钥？"))updateProfile({op:"delete",id:p.id},info)
+    },"link danger"));
+    card.append(bar);el.append(card)
+  }
+  el.append(node("small","配置由本板所有已配对设备共用。修改或删除正在使用的配置后将切回本地。","footnote"))
+}
+function editor(p={}){
+  const el=modal(p.id?"编辑云端 API":"添加云端 API"),info=node("p");
+  const form=node("div",null,"editor");el.append(form);
+  function field(title,id,items){
+    const label=node("label",title);
+    const input=node(items?"select":"input");input.id="provider-"+id;
+    if(items)for(const [key,name] of Object.entries(items))input.add(new Option(name,key));
+    else{input.autocomplete="off";input.spellcheck=false}
+    if(p[id])input.value=p[id];
+    label.append(input);form.append(label);return input
+  }
+  const preset=field("服务商预设","preset",Object.fromEntries(Object.keys(presets).map(k=>[k,k])));
+  const protocol=field("接口协议","protocol",{openai:"OpenAI Chat Completions",anthropic:"Anthropic Messages"});
+  const name=field("配置名称","name"),base=field("Base URL","base");
+  base.placeholder="https://api.example.com/v1";
+  preset.onchange=()=>{
+    name.value=preset.value==="自定义"?"":preset.value;
+    base.value=presets[preset.value];protocol.value=preset.value==="Claude"?"anthropic":"openai";
+    key.value=model.value="";list.replaceChildren();
+  };
+  const key=field("API Key","key");key.type="password";key.autocomplete="new-password";
+  base.oninput=protocol.onchange=()=>{key.value="";list.replaceChildren()};
+  key.placeholder=p.id?"留空沿用原密钥，换地址或协议需重填":"仅保存在这台开发板上";
+  const model=field("模型 ID","model");
+  model.placeholder="手动填写，或点右侧获取";
+  const list=node("datalist");list.id="model-list";model.setAttribute("list",list.id);
+  const load=btn("获取模型",()=>probe("models"));
+  model.parentElement.append(load,list);
+  if(p.id)preset.value=Object.keys(presets).find(k=>presets[k]===p.base)||"自定义";
+  else preset.onchange();
+  const collect=op=>({op,id:p.id,revision:config.revision,profile:{protocol:protocol.value,
+    name:name.value.trim(),base:base.value.trim(),key:key.value.trim(),model:model.value.trim()}});
+  async function probe(op){
+    el.inert=true;feedback(info,"正在连接…");
+    try{
+      const r=await api("providers",collect(op));
+      if(op==="test")feedback(info,"连接成功 · "+r.ms+" ms");
+      else{
+        list.replaceChildren(...r.models.map(id=>new Option(id,id)));
+        feedback(info,r.models.length?"获取到 "+r.models.length+" 个模型，可在模型框中选择。":"没有可用列表，请手动输入模型 ID。");
+        if(r.models.length===1)model.value=r.models[0]
+      }
+    }catch(e){feedback(info,e.message,true)}
+    finally{el.inert=false;if(op==="models"&&model.isConnected)model.focus()}
+  }
+  const bar=node("div",null,"buttons");
+  bar.append(btn("返回",profiles,"link"),btn("测试连接",()=>probe("test")),btn("保存配置",()=>updateProfile(collect("save"),info),"primary"));
+  el.append(node("small","仅向你信任的地址提交密钥。测试连接会发送一次简短请求，可能计费。保存后需在列表启用。","footnote"),info,bar)
+}
 connect();

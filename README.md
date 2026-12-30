@@ -24,7 +24,30 @@ python tools/build.py
 
 本项目在飞凌 OK3588 上统一部署到 `/userdata/BoardAgent`。升级前用 `findmnt -M /userdata` 确认数据分区已挂载，程序和回退版本放在该目录中，历史记录存放在 `runs/`，访问码与证书存放在 `.boardagent-web/`。保留已有记录和密钥，避免升级时重新生成。请使用普通用户运行，下方板端命令默认从此目录执行。
 
-## v0.4 本地模型与工具选择
+## v0.5 本地与云端混合助手
+
+首次启动保持仅本地。打开控制台，在「板端助手 → 模型切换 → 添加配置」选服务商，填入自己的 API Key。点「获取模型」或手动输入模型 ID，点「测试连接」发送一次简短请求，保存后再选择「启用混合」或「云端优先」。同一服务商可保存多组模型和密钥。配置对这台板的所有配对客户端生效。
+
+| 模式 | 示例与行为 |
+| --- | --- |
+| 仅本地 | “温度和内存多少？”由本地模型选工具，固定格式返回实测值。 |
+| 混合 | 常用短查询留在本地。“结合温度趋势分析是否有散热问题”“分析上次体检报告”等问题交给云端。规则无法识别的提问也可能发往云端。 |
+| 云端优先 | 普通问答交给所选云端模型。复查、直接查看历史、体检确认和操作限制仍由板端处理。 |
+
+**接口选择**　支持 [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 兼容接口和 [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create)。预设包含 [DeepSeek](https://api-docs.deepseek.com/)、[通义千问](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)、OpenAI、Claude 和 [Gemini](https://ai.google.dev/gemini-api/docs/openai)。请按账号所在区域、工作空间和服务商文档调整地址。自定义地址仅接受公网 HTTPS Base URL，应包含所需版本前缀，省略具体接口路径。不跟随重定向。部分网关不提供模型列表，连接测试仅验证文本响应，模型仍需能按照提示输出 JSON。
+
+**数据与费用**　云端会收到当前问题、这个页面最近三轮云端问答及按需获取的观测摘要，例如网口状态、USB 标识、内核版本、趋势统计或体检项状态。模型可在同一份板端采样上再选择两轮只读工具，每轮至多三项，每次提问至多三次云端请求。回答下方可展开板端观测核对。模型没有终端执行权限。连接失败、超时或工具协议无效时显示原因并回退本地。配置变动会清空后续请求携带的对话上下文，其他页面需刷新。已发出的请求无法撤回。
+
+**凭据**　板端使用 `.boardagent-web/providers.json` 原子保存配置和明文密钥，Linux 文件权限为 0600。网页不会读回密钥。请保护访问码、板端账户和备份，所有持有访问码的人都能用已保存的配置产生费用。更换地址或协议需重填密钥，修改或删除正在使用的配置会切回本地。请勿将密钥填入名称、地址、模型 ID 或聊天内容。
+
+CLI 默认保持本地。以下命令显式使用控制台的当前配置，可能产生云端费用。指定了自定义凭据目录时请同时传入 `--keys`。
+
+```bash
+cd /userdata/BoardAgent
+python3 boardagent.pyz --json ask --board rk3588-01 --use-profile '分析当前温度趋势，说明还需要什么测试'
+```
+
+## 本地模型与工具选择
 
 打开控制台询问“还剩多少内存和磁盘空间”，再输入“再查一次”。界面记录工具名、选择方式和耗时。也能在板端直接运行下面的命令。
 
@@ -39,7 +62,7 @@ python3 boardagent.pyz --json ask --board rk3588-01 '帮我看网线插上没'
 
 已部署的 OK3588 重启后，进入部署目录执行 `sh start-ok3588.sh 当前局域网IPv4地址`。地址需匹配证书。此脚本使用临时 systemd 单元、普通用户 forlinx 和 CPU 4 至 7，具体参数见 [启动脚本](tools/start-ok3588.sh)。在其他板卡使用前需调整用户、核心、目录和板卡别名。程序驻留会占用内存，做性能基准时可先执行 `sudo systemctl stop boardagent-model`。
 
-默认请求本机 `http://127.0.0.1:8181/v1/chat/completions`，需要支持 JSON Schema 的接口。可通过 BOARDAGENT_API_BASE 和 BOARDAGENT_MODEL 指定其他推理服务。外部服务需显式配置 BOARDAGENT_REMOTE=yes 及 HTTPS 地址，必要时通过环境变量 BOARDAGENT_API_KEY 指定凭据。外部模式会发送用户输入和分类提示词。当前只验证了本机服务。
+默认请求本机 `http://127.0.0.1:8181/v1/chat/completions`，需要支持 JSON Schema。BOARDAGENT_API_BASE 与 BOARDAGENT_MODEL 仅用于回环地址上的本地推理。v0.5 起不再读取 BOARDAGENT_REMOTE 和 BOARDAGENT_API_KEY，请在控制台重新添加云端配置。
 
 ## v0.3 板端控制台
 
