@@ -231,6 +231,7 @@ function profiles(){
   for(const p of config.profiles){
     const card=node("div",null,"provider"),bar=node("div",null,"buttons");
     card.append(node("strong",p.name),node("small",p.model),node("small",p.base));
+    if(p.base.startsWith("http://"))card.append(node("small","局域网 HTTP · 明文传输","warning"));
     if(config.active===p.id){
       card.classList.add("active");card.append(node("span","当前 · "+modes[config.mode],"tag PASS"))
     }
@@ -262,7 +263,7 @@ function editor(p={}){
     label.append(input);form.append(label);return input
   }
   const preset=field("服务商预设","preset",Object.fromEntries(Object.keys(presets).map(k=>[k,k])));
-  const protocol=field("接口协议","protocol",{openai:"OpenAI Chat Completions",anthropic:"Anthropic Messages"});
+  const protocol=field("接口协议","protocol",{openai:"OpenAI Chat Completions",responses:"OpenAI Responses",anthropic:"Anthropic Messages"});
   const name=field("配置名称","name"),base=field("Base URL","base");
   base.placeholder="https://api.example.com/v1";
   preset.onchange=()=>{

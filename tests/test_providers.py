@@ -29,6 +29,35 @@ class CloudTests(TestCase):
     def ask(self, q, **kwargs):
         return agent.ask(self.app, dict(question=q, revision=self.settings.public()["revision"], **kwargs))
 
+    @patch("boardagent.providers.http.client.HTTPConnection")
+    def test_exact_lan_gateway(self, conn):
+        base = "http://192.168.1.10:8080/v1"
+        data = dict(self.profile, protocol="responses", base=base)
+        with self.assertRaises(api.ProviderError):
+            self.update("save", profile=dict(data, _gateway={"base": base}))
+        settings = self.path.with_name("gateway.json")
+        settings.write_text(json.dumps(dict(base=base, actor="test-actor")), encoding="utf8")
+        self.settings = api.Profiles(self.path)
+        for changes in ({"base": base + "/extra"}, {"base": base.replace("8080", "8081")},
+                        {"protocol": "openai"}, {"base": base.replace(".10:", ".11:")}):
+            with self.assertRaises(api.ProviderError):
+                self.update("models", profile=dict(data, **changes))
+        conn.assert_not_called()
+        response = conn.return_value.getresponse.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = json.dumps(dict(output=[dict(type="reasoning"),
+            dict(type="message", content=[dict(type="output_text", text="OK")])])).encode()
+        self.update("test", profile=data)
+        _, path, body, headers = conn.return_value.request.call_args.args
+        self.assertEqual(path, "/v1/responses")
+        self.assertFalse(json.loads(body)["store"])
+        self.assertEqual(headers["x-openai-actor-authorization"], "test-actor")
+        self.assertNotIn("test-actor", str(self.update("save", profile=data)))
+        settings.unlink()
+        self.settings = api.Profiles(self.path)
+        with self.assertRaises(api.ProviderError):
+            self.update("test", profile=data)
+
     def test_profiles(self):
         self.assertNotIn(self.profile["key"], json.dumps(self.settings.public()))
         self.assertEqual(self.settings.public()["mode"], "local")

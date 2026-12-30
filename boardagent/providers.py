@@ -21,12 +21,14 @@ class Changed(ProviderError):
     pass
 
 
-def endpoint(base):
+def endpoint(base, gateway=None):
+    if gateway and base == gateway["base"]:
+        return urlsplit(base)
     if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[\w./~-]*)?", base, re.ASCII):
         raise ProviderError("请填写公网 HTTPS Base URL，去掉参数和凭据")
     url = urlsplit(base)
     if (not url.hostname or "." not in url.hostname or url.port == 0
-            or ".." in url.path or url.path.endswith(("/chat/completions", "/messages", "/models"))):
+            or ".." in url.path or url.path.endswith(("/chat/completions", "/messages", "/models", "/responses"))):
         raise ProviderError("请核对 Base URL，不需要填写具体接口路径")
     try:
         addr = ipaddress.ip_address(url.hostname)
@@ -64,14 +66,39 @@ class PublicHTTPS(http.client.HTTPSConnection):
         raise OSError("connection failed")
 
 
+def load_gateway(path):
+    """Only the board administrator can authorize one exact LAN Responses endpoint."""
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf8"))
+    base = data["base"]
+    if not re.fullmatch(r"http://[0-9.]+:[0-9]{1,5}/v1", base):
+        raise ProviderError("网关需指定内网 IPv4、端口和 /v1")
+    url = urlsplit(base)
+    addr = ipaddress.IPv4Address(url.hostname)
+    if not url.port or not any(addr in ipaddress.ip_network(net) for net in
+                               ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ProviderError("网关必须是局域网地址")
+    actor = data.get("actor", "")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{0,128}", actor):
+        raise ProviderError("网关标识无效")
+    return dict(base=base, actor=actor)
+
+
 def request(profile, path, payload=None, timeout=18):
-    url = endpoint(profile["base"])
+    gateway = profile.get("_gateway") if profile["protocol"] == "responses" else None
+    url = endpoint(profile["base"], gateway)
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if profile["protocol"] == "anthropic":
         headers.update({"x-api-key": profile["key"], "anthropic-version": "2023-06-01"})
     else:
         headers["Authorization"] = "Bearer " + profile["key"]
-    conn = PublicHTTPS(url.hostname, url.port, timeout=timeout, context=ssl.create_default_context())
+    if url.scheme == "http":
+        if gateway["actor"]:
+            headers["x-openai-actor-authorization"] = gateway["actor"]
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=timeout)
+    else:
+        conn = PublicHTTPS(url.hostname, url.port, timeout=timeout, context=ssl.create_default_context())
     try:
         conn.request("POST" if payload else "GET", url.path + path,
                      json.dumps(payload).encode() if payload else None, headers)
@@ -99,7 +126,14 @@ def request(profile, path, payload=None, timeout=18):
 def complete(profile, system, messages, timeout=18):
     payload = {"model": profile["model"], "max_tokens": 1536}
     try:
-        if profile["protocol"] == "anthropic":
+        if profile["protocol"] == "responses":
+            result = request(profile, "/responses", dict(model=profile["model"], instructions=system,
+                             input=messages, max_output_tokens=1536, store=False, stream=False), timeout)
+            if result.get("status", "completed") != "completed":
+                raise ProviderError("Responses 未完成回答")
+            text = "\n".join(part["text"] for item in result["output"] if item["type"] == "message"
+                             for part in item["content"] if part["type"] == "output_text")
+        elif profile["protocol"] == "anthropic":
             payload.update(system=system, messages=messages)
             result = request(profile, "/messages", payload, timeout)
             text = "\n".join(b["text"] for b in result["content"] if b["type"] == "text")
@@ -125,11 +159,11 @@ def field(data, key, limit, optional=False):
     return value.strip()
 
 
-def validate(data, old=None, listing=False):
+def validate(data, old=None, listing=False, gateway=None):
     profile = dict(name=field(data, "name", 50), base=field(data, "base", 300).rstrip("/"),
                    protocol=field(data, "protocol", 12), model=field(data, "model", 160, listing))
-    endpoint(profile["base"])
-    if profile["protocol"] not in ("openai", "anthropic"):
+    endpoint(profile["base"], gateway if profile["protocol"] == "responses" else None)
+    if profile["protocol"] not in ("openai", "anthropic", "responses"):
         raise ProviderError("不支持此接口协议")
     key = field(data, "key", 2048, True)
     if not key and old:
@@ -144,6 +178,7 @@ def validate(data, old=None, listing=False):
 class Profiles:
     def __init__(self, path):
         self.path = path
+        self.gateway = load_gateway(path.with_name("gateway.json"))
         self.lock = threading.RLock()
         self.data = dict(mode="local", active="", profiles={}, revision="initial")
         if path.exists():
@@ -160,7 +195,8 @@ class Profiles:
         with self.lock:
             if revision != self.data["revision"]:
                 raise Changed("其他页面已更新模型配置，请刷新后重试")
-            return self.data["mode"], self.data["profiles"].get(self.data["active"])
+            profile = self.data["profiles"].get(self.data["active"])
+            return self.data["mode"], dict(profile, _gateway=self.gateway) if profile else None
 
     def save(self, profiles, mode, active):
         data = dict(mode=mode, active=active, profiles=profiles, revision=secrets.token_hex(12))
@@ -198,7 +234,7 @@ class Profiles:
                 return self.save(rows, mode, active)
             if op not in ("save", "test", "models"):
                 raise ProviderError("未知配置操作")
-            profile = validate(body["profile"], rows.get(uid), op == "models")
+            profile = validate(body["profile"], rows.get(uid), op == "models", self.gateway)
             if op == "save":
                 if not uid and len(rows) >= 32:
                     raise ProviderError("最多保存 32 组云端配置")
@@ -208,6 +244,7 @@ class Profiles:
                 return self.save(rows, mode, active)
 
         # Do not hold the settings lock during network I/O.
+        profile["_gateway"] = self.gateway
         if op == "test":
             start = monotonic()
             complete(profile, "Respond briefly.", [dict(role="user", content="Reply OK")])

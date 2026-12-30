@@ -47,6 +47,17 @@ cd /userdata/BoardAgent
 python3 boardagent.pyz --json ask --board rk3588-01 --use-profile '分析当前温度趋势，说明还需要什么测试'
 ```
 
+### v0.5.1 自建 Responses 网关
+
+在编辑器选择「OpenAI Responses」，填入 Base URL 和模型 ID。板端使用 Bearer 认证，按需请求 `/models`，问答使用非流式 `/responses`，设置 `store=false`。网关需支持文本输出。该适配只接入模型问答，不执行 Codex 客户端的沙箱、搜索或图片生成配置。
+
+默认仅允许公网 HTTPS。确需在可信局域网中使用 HTTP 时，板端管理员可在 `--keys` 目录中创建权限为 0600 的 `gateway.json`，然后重启控制台。下面是示例地址。
+
+```json
+{"base":"http://192.168.1.10:8080/v1","actor":"example"}
+```
+
+仅此地址和 Responses 协议可使用例外。可选字段 `actor` 对应网关要求的 `x-openai-actor-authorization` 请求头。密钥仍通过控制台单独保存。HTTP 明文传输密钥、问题和观测数据，建议优先使用 HTTPS。删除该文件后重启即可关闭例外。
 ## 本地模型与工具选择
 
 打开控制台询问“还剩多少内存和磁盘空间”，再输入“再查一次”。界面记录工具名、选择方式和耗时。也能在板端直接运行下面的命令。
