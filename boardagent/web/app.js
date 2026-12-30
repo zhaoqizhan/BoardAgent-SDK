@@ -195,9 +195,10 @@ function setConfig(data){
   if(config?.revision!==data.revision){turns=[];previous=[];$("engine").textContent="就绪"}
   config={...config,...data};
   const active=config.profiles.find(p=>p.id===config.active);
-  $("current").textContent=[modes[config.mode],active?modelName(active.model):config.local,
-    active?.protocol==="responses"?(efforts[active.effort]||"默认"):null].filter(Boolean).join(" · ")+" ▾";
-  $("current").title=$("current").textContent;
+  $("model-name").textContent=active?modelName(active.model):config.local;
+  $("model-name").title=active?.model||config.local;
+  $("route-mode").textContent=modes[config.mode]+(active?.protocol==="responses"?" · "+(efforts[active.effort]||"默认"):"");
+  $("current").textContent=active?"选择模型 ▾":"启用云端 ▾";
 }
 $("switcher").onclick=async()=>{
   try{setConfig(await api("providers"));profiles()}
@@ -219,7 +220,7 @@ async function updateProfile(data,info){
   finally{panel.inert=false}
 }
 function profiles(){
-  const el=modal("模型切换"),info=node("p");
+  const el=modal("API 与运行模式"),info=node("p");
   const local=node("div",null,"provider");
   local.append(node("strong",config.local),node("small","板端模型 · 无需联网"));
   if(config.mode==="local"){
@@ -235,6 +236,7 @@ function profiles(){
     if(p.base.startsWith("http://"))card.append(node("small","局域网 HTTP · 明文传输","warning"));
     if(config.active===p.id){
       card.classList.add("active");card.append(node("span","当前 · "+modes[config.mode],"tag PASS"))
+      bar.append(btn("选择模型",()=>chooseModel(p),"primary"))
     }
     for(const mode of ["hybrid","cloud"]){
       if(config.active===p.id&&config.mode===mode)continue;
@@ -250,7 +252,7 @@ function profiles(){
     },"link danger"));
     card.append(bar);el.append(card)
   }
-  el.append(node("small","配置由本板所有已配对设备共用。修改或删除正在使用的配置后将切回本地。","footnote"))
+  el.append(node("small","配置由本板所有已配对设备共用。更换地址、协议、密钥或删除当前配置会切回本地。","footnote"))
 }
 function editor(p={}){
   const el=modal(p.id?"编辑云端 API":"添加云端 API"),info=node("p");
@@ -270,36 +272,55 @@ function editor(p={}){
   preset.onchange=()=>{
     name.value=preset.value==="自定义"?"":preset.value;
     base.value=presets[preset.value];protocol.value=preset.value==="Claude"?"anthropic":"openai";
-    key.value=model.value="";list.replaceChildren();
+    key.value=model.value="";resetEffort();
   };
   const key=field("API Key","key");key.type="password";key.autocomplete="new-password";
-  base.oninput=protocol.onchange=()=>{key.value="";list.replaceChildren()};
+  base.oninput=protocol.onchange=()=>{key.value="";resetEffort()};
   key.placeholder=p.id?"留空沿用原密钥，换地址或协议需重填":"仅保存在这台开发板上";
   const model=field("模型 ID","model");
-  model.placeholder="手动填写，或点右侧获取";
-  const list=node("datalist");list.id="model-list";model.setAttribute("list",list.id);
-  const load=btn("获取模型",()=>probe("models"));
-  model.parentElement.append(load,list);
+  model.placeholder="手动填写或选择模型";
+  let effort=p.effort||"";
+  const hint=node("small");
+  function resetEffort(next=""){
+    effort=next;hint.hidden=protocol.value!=="responses";
+    hint.textContent="推理强度 · "+(efforts[effort]||"默认")+"　可在选择模型时调整"
+  }
+  model.oninput=()=>resetEffort();
+  resetEffort(effort);
+  const load=btn("选择模型 ▾",()=>{
+    const draft=collect("models").profile;
+    if(!draft.name||!draft.base||(!p.id&&!draft.key)){
+      feedback(info,"请先填写配置名称、地址和密钥",true);return
+    }
+    const title=$("title").textContent,children=[...el.children];
+    const direct=p.id===config.active&&!draft.key&&["base","name","protocol","model","effort"].every(k=>draft[k]===p[k]);
+    chooseModel({...draft,id:p.id},{
+      direct,
+      restore:(id,level)=>{
+        modal(title).append(...children);
+        if(id){model.value=id;resetEffort(level);feedback(info,"已选择 "+modelName(id)+"，点击保存配置生效。")}
+        load.focus()
+      }
+    })
+  },"primary");
+  const modelRow=node("div",null,"model-row");
+  model.parentElement.after(modelRow);
+  modelRow.append(model.parentElement,load,hint);
   if(p.id)preset.value=Object.keys(presets).find(k=>presets[k]===p.base)||"自定义";
   else preset.onchange();
   const collect=op=>({op,id:p.id,revision:config.revision,profile:{protocol:protocol.value,
-    name:name.value.trim(),base:base.value.trim(),key:key.value.trim(),model:model.value.trim()}});
+    name:name.value.trim(),base:base.value.trim(),key:key.value.trim(),model:model.value.trim(),effort}});
   async function probe(op){
     el.inert=true;feedback(info,"正在连接…");
     try{
       const r=await api("providers",collect(op));
-      if(op==="test")feedback(info,"连接成功 · "+r.ms+" ms");
-      else{
-        list.replaceChildren(...r.models.map(id=>new Option(id,id)));
-        feedback(info,r.models.length?"获取到 "+r.models.length+" 个模型，可在模型框中选择。":"没有可用列表，请手动输入模型 ID。");
-        if(r.models.length===1)model.value=r.models[0]
-      }
+      feedback(info,"连接成功 · "+r.ms+" ms");
     }catch(e){feedback(info,e.message,true)}
-    finally{el.inert=false;if(op==="models"&&model.isConnected)model.focus()}
+    finally{el.inert=false}
   }
   const bar=node("div",null,"buttons");
   bar.append(btn("返回",profiles,"link"),btn("测试连接",()=>probe("test")),btn("保存配置",()=>updateProfile(collect("save"),info),"primary"));
-  el.append(node("small","仅向你信任的地址提交密钥。测试连接会发送一次简短请求，可能计费。保存后需在列表启用。","footnote"),info,bar)
+  el.append(node("small","仅向可信地址提交密钥。测试连接可能计费。"+(p.id===config.active?"只改模型时保持当前运行模式。":"保存后需在列表启用。"),"footnote"),info,bar)
 }
 const efforts={low:"低",medium:"中",high:"高",xhigh:"超高",max:"最高"};
 function modelName(id){
@@ -313,22 +334,24 @@ $("current").onclick=async()=>{
     if(active)chooseModel(active);else profiles()
   }catch(e){notice(e.message)}
 };
-async function chooseModel(profile){
+async function chooseModel(profile,editorState){
+  const draft=editorState&&!editorState.direct;
   const revision=config.revision;
   const el=modal("选择模型"),panel=node("div",null,"picker");
   el.append(panel);
-  const info=node("small",profile.name+" · "+modes[config.mode]),search=node("input");
+  const info=node("small",profile.name+" · "+(draft?"编辑配置":modes[config.mode])),search=node("input");
   search.type="search";search.placeholder="搜索名称或模型 ID";search.setAttribute("aria-label","搜索模型");
   const list=node("div",null,"choices"),message=node("p");
   message.setAttribute("role","status");
   const refresh=btn("刷新列表",loadModels,"link");
   const head=node("div",null,"heading");
   head.append(info,refresh);panel.append(head,search,list);
-  let selected=profile.model,effort=profile.effort||"",ids=[selected];
+  let selected=profile.model,effort=profile.effort||"",ids=selected?[selected]:[];
   const current=node("strong"),range=node("input"),value=node("strong");
   const levels=Object.keys(efforts);
   function showLevel(){
-    current.textContent=modelName(selected);
+    current.textContent=selected?modelName(selected):"请选择模型";
+    apply.disabled=!selected;
     range.value=effort?levels.indexOf(effort):2;
     range.setAttribute("aria-valuetext",efforts[effort]||"默认");
     value.textContent=efforts[effort]||"默认";
@@ -359,11 +382,11 @@ async function chooseModel(profile){
     refresh.disabled=true;refresh.textContent="读取中…";message.textContent="";
     try{
       const result=await api("providers",{op:"models",id:profile.id,revision,profile});
-      ids=[...new Set([profile.model,...result.models.filter(id=>!/(^|[-/])(image|audio|realtime|embedding|tts|whisper|auto-review)(-|$)/i.test(id))])];
+      ids=[...new Set([profile.model,...result.models.filter(id=>!/(^|[-/])(image|audio|realtime|embedding|tts|whisper|auto-review)(-|$)/i.test(id))].filter(Boolean))];
       ids.sort((a,b)=>b.localeCompare(a,"en",{numeric:true}));
       drawChoices();
       list.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest"})
-    }catch(e){feedback(message,e.message+"，仍可调整当前模型。",true)}
+    }catch(e){feedback(message,e.message+(draft?"，可返回手动填写模型 ID。":"，仍可调整当前模型。"),true)}
     finally{refresh.disabled=false;refresh.textContent="刷新列表"}
   }
   search.oninput=drawChoices;
@@ -383,7 +406,8 @@ async function chooseModel(profile){
     panel.append(node("small","默认由网关决定。高档位可能增加耗时和费用，部分模型仅支持特定档位。"))
   }else value.hidden=true;
   const actions=node("div",null,"buttons");
-  const apply=btn("应用",async()=>{
+  const apply=btn(draft?"填入配置":"应用",async()=>{
+    if(draft)return editorState.restore(selected,effort);
     panel.inert=true;
     try{
       const data=await api("providers",{op:"tune",revision,id:profile.id,model:selected,effort});
@@ -391,7 +415,8 @@ async function chooseModel(profile){
     }catch(e){feedback(message,e.message,true)}
     finally{panel.inert=false}
   },"primary");
-  actions.append(node("small","对本板所有设备生效"),btn("取消",()=>$("modal").close(),"link"),apply);
+  actions.append(node("small",draft?"保存配置后生效":"对本板所有设备生效"),
+    btn("取消",()=>editorState?editorState.restore():$("modal").close(),"link"),apply);
   panel.append(message,actions);drawChoices();showLevel();await loadModels()
 }
 connect();

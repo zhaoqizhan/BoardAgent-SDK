@@ -103,8 +103,11 @@ class CloudTests(TestCase):
                 self.update("test", profile=dict(self.profile, key="", **delta), id=self.uid)
         self.update("switch", id=self.uid, mode="cloud")
         result = self.update("save", profile=dict(self.profile, model="new", key=""), id=self.uid)
-        self.assertEqual(result["mode"], "local")
+        self.assertEqual(result["mode"], "cloud")
+        self.assertEqual(result["active"], self.uid)
         self.assertEqual(self.settings.data["profiles"][self.uid]["key"], self.profile["key"])
+        result = self.update("save", profile=dict(self.profile, key="different-key"), id=self.uid)
+        self.assertEqual(result["mode"], "local")
 
     @patch("boardagent.providers.socket.getaddrinfo", return_value=[(0, 0, 0, "", ("192.168.1.2", 443))])
     def test_no_private_dns(self, dns):

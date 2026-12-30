@@ -183,8 +183,13 @@ def validate(data, old=None, listing=False, gateway=None):
         key = old["key"]
     if not re.fullmatch(r"[!-~]{6,2048}", key) or any(key in v for v in profile.values()):
         raise ProviderError("请仅在 API Key 栏输入有效密钥")
-    if old and old.get("effort") and all(old[k] == profile[k] for k in ("base", "protocol", "model")):
-        profile["effort"] = old["effort"]
+    effort = data.get("effort", "")
+    if "effort" not in data and old and all(old[k] == profile[k] for k in ("base", "protocol", "model")):
+        effort = old.get("effort", "")
+    if effort != "":
+        if profile["protocol"] != "responses" or effort not in EFFORTS:
+            raise ProviderError("推理强度无效")
+        profile["effort"] = effort
     return dict(profile, key=key)
 
 
@@ -267,7 +272,7 @@ class Profiles:
             if op == "save":
                 if not uid and len(rows) >= 32:
                     raise ProviderError("最多保存 32 组云端配置")
-                if uid and uid == active and rows[uid] != profile:
+                if uid and uid == active and any(rows[uid][k] != profile[k] for k in ("base", "protocol", "key")):
                     mode, active = "local", ""
                 rows[uid or secrets.token_hex(10)] = profile
                 return self.save(rows, mode, active)
