@@ -20,6 +20,10 @@ def parser():
     cli.add_argument("--json", action="store_true", help="打印机器可读结果")
     commands = cli.add_subparsers(dest="command", required=True)
     from .regression import TARGETS
+    diagnostic = commands.add_parser("diagnose", help="运行本地只读诊断或复用诊断技能")
+    diagnostic.add_argument("--board", required=True)
+    diagnostic.add_argument("--skill", type=Path)
+    diagnostic.add_argument("goal", nargs="?", default="检查全部项目")
     regress = commands.add_parser("regress", help="按固定基线执行多轮只读回归")
     regress.add_argument("--board", required=True)
     regress.add_argument("--targets", choices=list(TARGETS), nargs="+", default=list(TARGETS))
@@ -101,7 +105,12 @@ def main(argv=None):
             from .server import serve
             serve(args)
             return 0
-        if args.command == "regress":
+        if args.command == "diagnose":
+            from .autonomy import run as diagnose
+            from threading import Event
+            skill = json.loads(args.skill.read_text(encoding="utf8")) if args.skill else None
+            result = diagnose(args.board, args.goal, Event(), lambda *args: None, skill=skill)
+        elif args.command == "regress":
             from .regression import run
             result = run(args.board, dict(targets=args.targets, count=args.count, interval=args.interval))
         elif args.command == "demo":

@@ -13,7 +13,7 @@ import threading
 import time
 
 from . import __version__
-from . import regression
+from . import regression, autonomy
 from .agent import ask, MODEL
 from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
@@ -102,6 +102,12 @@ class Console:
                 self.stop_job.set()
                 self.job = dict(self.job, stopping=True)
                 return self.job
+            if set(body) == {"skill"}:
+                prior = self.get(body["skill"])
+                if prior["kind"] != "diagnosis" or prior["verdict"] != "PASS":
+                    raise ValueError()
+                skill = autonomy.validate_skill(prior["metrics"]["skill"])
+                return self._start(None, None, ("", None, skill))
             if set(body) != {"plan", "baseline"}:
                 raise ValueError()
             plan = regression.validate(body["plan"])
@@ -109,26 +115,43 @@ class Console:
             if base and (base["kind"] != "regression" or base["verdict"] != "PASS"
                          or base["metrics"]["plan"]["targets"] != plan["targets"]):
                 raise ValueError()
-            if time.monotonic() < self.next_run or not self.action_lock.acquire(False):
-                raise RuntimeError("busy")
-            self.stop_job.clear()
-            self.job = dict(id=secrets.token_hex(12), running=True, plan=plan,
-                            done=0, total=plan["count"], retry=False)
-            try:
-                threading.Thread(target=self._regress, args=(plan, base), daemon=True).start()
-            except RuntimeError:
-                self.job = None
-                self.action_lock.release()
-                raise
-            return self.job
+            return self._start(plan, base)
 
-    def _regress(self, plan, base):
+    def diagnose(self, question, revision):
+        with self.job_lock:
+            return self._start(None, None, (question, revision, None))
+
+    def _start(self, plan, base, diagnostic=None):
+        if time.monotonic() < self.next_run or not self.action_lock.acquire(False):
+            raise RuntimeError("busy")
+        self.stop_job.clear()
+        self.job = dict(id=secrets.token_hex(12), running=True, plan=plan,
+                        done=0, total=plan["count"] if plan else 0, retry=False)
+        if diagnostic:
+            self.job.update(kind="diagnosis", phase="准备诊断", trace=[])
+        try:
+            threading.Thread(target=self._regress, args=(plan, base, diagnostic), daemon=True).start()
+        except RuntimeError:
+            self.job = None
+            self.action_lock.release()
+            raise
+        return self.job
+
+    def _regress(self, plan, base, diagnostic):
+        def update(phase, trace):
+            with self.job_lock:
+                self.job = dict(self.job, phase=phase, trace=trace)
         def progress(done, total, retry):
             with self.job_lock:
                 self.job = dict(self.job, done=done, total=total, retry=retry)
         final = dict(error="采集或保存失败，请检查板端数据和目录权限")
         try:
-            result = regression.run(self.board, plan, base, self.stop_job, progress)
+            if diagnostic:
+                question, revision, skill = diagnostic
+                result = autonomy.run(self.board, question, self.stop_job, update,
+                                      self.providers, revision, skill)
+            else:
+                result = regression.run(self.board, plan, base, self.stop_job, progress)
             save(result, self.root)
             final = dict(result=result["run_id"], verdict=result["verdict"], reason=result["reason"])
         finally:

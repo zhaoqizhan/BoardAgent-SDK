@@ -8,6 +8,7 @@ from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHand
 from urllib.parse import urlsplit
 from .providers import Profiles, ProviderError, Changed, complete
 from .regression import describe, explicit_request, job_status, propose, validate
+from .autonomy import requested
 
 TOOLS = {
     "temperature": "温度、发热、散热",
@@ -265,10 +266,34 @@ def ask(app, body):
                         observed_at=state["samples"][-1]["time"],
                         elapsed_ms=round(1000*(monotonic()-start)), **data)
 
+        if job and job.get("kind") == "diagnosis" and re.fullmatch("停止诊断|取消诊断|停止任务|取消任务", q):
+            if job["running"] and body.get("interactive") is True:
+                job = app.regression({"stop":job["id"]})
+            return task_reply(job_status(job), job=job)
+        if re.search("诊断进度|诊断.*(?:怎么样了|结束了吗|完成了吗)|查到哪|进行到哪|现在到哪|查完了吗|在干什么|查得怎么样", q):
+            return task_reply(job_status(job, pending), job=job)
         if re.search(r"开始.*[吗没嘛呢？?]|(?:没|未|不|还没)(?:有)?(?:开始|启动|执行)|"
                      r"启动了[吗没]|(?:测试|任务|回归).*(?:进度|状态|启动了没|在跑|在运行|结束了|完成了|还要多久)|"
                      r"第几轮|几轮了|跑完|进度如何|查看进度|进行到哪|还在跑|测完|执行了吗|测试了吗", q):
             return task_reply(job_status(job, pending), job=job, pending=pending)
+        if re.fullmatch(r"(?:查看|打开|分析)?(?:最近|上次|最新)?(?:的)?诊断(?:报告|结果)[？?。]?", q):
+            if job and job.get("kind") == "diagnosis" and job["running"]:
+                return task_reply(job_status(job), job=job)
+            last = next((r for r in app.listing() if r["kind"] == "diagnosis"), None)
+            if not last:
+                return task_reply("还没有诊断报告。")
+            report = app.get(last["run_id"])
+            return task_reply(report["verdict"]+" · "+report["reason"]+"\n"+report["metrics"].get("analysis",""),
+                              report=last["run_id"])
+        if body.get("interactive") is True and requested(q):
+            if job and job["running"]:
+                return task_reply("已有任务，未重复启动。"+job_status(job), job=job)
+            revision = body.get("revision")
+            if app.providers and revision:
+                app.providers.selection(revision)
+            started = app.diagnose(q, revision)
+            return task_reply("自主诊断已启动 · "+started["id"][:8]+"。将检查内核事件、执行采样并按证据决定是否补查。",
+                              job=started, pending=None)
         confirm = re.fullmatch(r"(?:确认开始|确认并开始|开始测试|开始执行|开始吧|确认执行)[！!。]?", q)
         if confirm and not pending:
             if job and job["running"]:

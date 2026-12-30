@@ -23,6 +23,16 @@ def render(result):
             rows.append(f"| {safe(name)} | {level} | {safe(msg)} |")
         rows += ["", "INFO 为观测值，SKIP 表示未检测到对应资源。驱动和运行库可见不能证明推理、渲染或音视频功能。",
                  "短时抽测受系统负载及缓存影响。协商速率不代表吞吐量。"]
+    elif result["kind"] == "diagnosis":
+        metrics = result["metrics"]
+        rows += [f'**{result["verdict"]}**　{result["reason"]}', "", "## 执行过程", ""]
+        for action in metrics["trace"]:
+            rows.append(f'- {action["seconds"]} s · {escape(action["title"])}　{escape(action["detail"])}')
+        rows += ["", "## 实测记录", ""]
+        for name, (level, msg) in result["checks"].items():
+            rows.append(f"- {name} · {level}　{escape(msg)}")
+        if metrics.get("analysis"):
+            rows += ["", "## 模型解读", "", "~~~text", metrics["analysis"].replace("~~~", "～"), "~~~"]
     elif result["kind"] == "regression":
         metrics = result["metrics"]
         rows += [f'**{result["verdict"]}**　{result["reason"]}', "",
@@ -90,6 +100,8 @@ def save(result, root=Path("runs")):
     (directory / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n",
                                             encoding="utf-8")
     (directory / "report.md").write_text(render(result), encoding="utf-8")
+    if result["kind"] == "diagnosis" and result["metrics"].get("skill"):
+        (directory / "skill.json").write_text(json.dumps(result["metrics"]["skill"], indent=2), encoding="utf8")
     return directory
 
 

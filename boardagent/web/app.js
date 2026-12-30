@@ -76,7 +76,7 @@ function draw(){
 $("period").onchange=draw;window.addEventListener("resize",draw);
 function paint(){
   const s=statusData,x=s.inventory,v=s.samples.at(-1),root=x.filesystems["/"];
-  $("online").textContent=s.regression?.running?"回归中":s.running?"体检中":"设备在线";
+  $("online").textContent=s.regression?.running?(s.regression.kind==="diagnosis"?"诊断中":"回归中"):s.running?"体检中":"设备在线";
   paintJob(s.regression);
   $("alias").textContent=s.board;$("version").textContent="BoardAgent  v"+s.version;
   $("name").textContent=x.model||s.board;$("system").textContent=[x.os,"Linux "+x.kernel,x.mem_total_kib?(x.mem_total_kib/1048576).toFixed(1)+" GiB 内存":null].filter(Boolean).join("　·　");
@@ -129,7 +129,32 @@ function show(r){
   actions.append(btn("下载 JSON",()=>{
     const a=node("a");a.download=r.run_id+".json";a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:"application/json"}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
   }));el.append(actions);
-  if(r.kind==="regression"){
+  if(r.kind==="diagnosis"){
+    const m=r.metrics;
+    el.append(row("规划方式",m.source));
+    if(m.skill){
+      actions.prepend(btn("复用技能",async()=>{
+        try{
+          const job=await api("regression",{skill:r.run_id});
+          $("modal").close();paintJob(job);say("已在本地复用技能 · "+job.id.slice(0,8))
+        }catch(e){el.append(node("p",e.message,"warning"))}
+      },"primary"),btn("导出技能",()=>{
+        const a=node("a");a.download="skill-"+r.run_id.slice(0,8)+".json";
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(m.skill,null,2)],{type:"application/json"}));
+        a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+      }))
+    }
+    if(m.analysis)el.append(node("h3","模型解读"),node("p",m.analysis));
+    el.append(node("h3","板端判定"));
+    for(const [name,[level,detail]] of Object.entries(r.checks))el.append(row(name+" · "+level,detail));
+    el.append(node("h3","执行过程"));
+    for(const t of m.trace)el.append(row(t.seconds+" s · "+t.title,t.detail||""));
+    for(const batch of m.rounds){
+      const d=node("details");
+      d.append(node("summary",batch.plan.targets.map(k=>targets[k]).join("、")+" · "+batch.samples.length+" 轮原始数据"),
+        node("pre",JSON.stringify(batch.samples,null,2)));el.append(d)
+    }
+  }else if(r.kind==="regression"){
     const m=r.metrics;
     actions.prepend(btn("再跑一次",()=>planRegression(m.plan),"primary"));
     if(r.verdict==="PASS")actions.prepend(btn("作为基线复测",()=>planRegression(m.plan,r)));
@@ -202,6 +227,7 @@ async function ask(q){
     if(r.action==="check")confirmCheck(null);
     if("pending" in r)rememberPlan(r.pending);
     if(r.job)paintJob(r.job);
+    if(r.report)show(await api("runs/"+r.report));
     if(r.action==="regression"){
       rememberPlan(null);
       if(r.plan.count>=2&&r.plan.count<=60&&r.plan.interval>=1&&r.plan.interval<=30)rememberPlan(r.plan);
@@ -456,6 +482,8 @@ rememberPlan(pending);
 $("review-plan").onclick=()=>planRegression(pending,null,true);
 $("cancel-plan").onclick=()=>rememberPlan(null);
 types.regression="自动回归";
+types.diagnosis="自主诊断";
+$("filter").add(new Option("自主诊断","diagnosis"));
 $("filter").add(new Option("自动回归","regression"));
 $("regress").onclick=()=>planRegression();
 function planRegression(plan={targets:Object.keys(targets),count:5,interval:2},baseline=null,fromChat=false){
@@ -498,16 +526,20 @@ function planRegression(plan={targets:Object.keys(targets),count:5,interval:2},b
 let seenJob="",following="";
 function paintJob(job){
   if(!job)return;
-  const el=$("job"),signature=job.id+"-"+job.done+"-"+job.running+"-"+job.stopping;
+  const diagnostic=job.kind==="diagnosis";
+  const el=$("job"),signature=[job.id,job.done,job.running,job.stopping,job.phase,job.trace?.length].join("-");
   if(signature===seenJob)return;
   seenJob=signature;el.hidden=false;el.replaceChildren();
   $("regress").disabled=job.running;
   const text=node("div"),bar=node("div",null,"buttons");el.append(text,bar);
   if(job.running){
     following=job.id;
-    text.append(node("strong",(job.stopping?"正在停止":"自动回归")+" · "+job.done+" / "+job.total+" 轮"+(job.retry?" · 已安排复测":"")));
+    if(diagnostic){
+      text.append(node("strong","自主诊断 · "+(job.stopping?"正在停止":job.phase)),
+        node("p",job.trace.at(-1)?.detail||"任务 "+job.id.slice(0,8)))
+    }else text.append(node("strong",(job.stopping?"正在停止":"自动回归")+" · "+job.done+" / "+job.total+" 轮"+(job.retry?" · 已安排复测":"")));
     if(job.plan)text.append(node("p",job.plan.targets.map(k=>targets[k]).join("、")+" · 间隔 "+job.plan.interval+" 秒 · "+job.id.slice(0,8)));
-    const meter=node("progress");meter.max=job.total;meter.value=job.done;text.append(meter);
+    const meter=node("progress");if(!diagnostic){meter.max=job.total;meter.value=job.done}text.append(meter);
     bar.append(btn("停止",async()=>{
       try{await api("regression",{stop:job.id})}catch(e){notice(e.message)}
     }))
@@ -515,8 +547,11 @@ function paintJob(job){
     if(following===job.id){
       following="";
       say(job.error||"任务 "+job.id.slice(0,8)+" · "+job.verdict+" · "+job.reason+"。请点击“查看报告”核对逐轮结果。")
+      if(diagnostic&&job.result)api("runs/"+job.result).then(r=>{
+        if(r.metrics.analysis)say(r.metrics.analysis)
+      }).catch(e=>notice(e.message))
     }
-    text.append(node("strong",job.error||"回归 "+job.verdict+" · "+job.reason));
+    text.append(node("strong",job.error||(diagnostic?"诊断 ":"回归 ")+job.verdict+" · "+job.reason));
     if(job.result)bar.append(btn("查看报告",async()=>{
       try{show(await api("runs/"+job.result))}catch(e){notice(e.message)}
     },"primary"));
