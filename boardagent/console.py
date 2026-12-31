@@ -235,8 +235,8 @@ class Console:
                 raise ValueError()
             revision = body.get("revision")
             self.providers.selection(revision)
-            if body.get("project") is True or project_intent(goal) or (
-                    body.get("context") and re.search("开始任务|开始开发", goal, re.I)):
+            if (body.get("project") is True or project_intent(goal)
+                    or re.search("开始任务|开始开发", goal, re.I)):
                 with self.job_lock:
                     return self._start(
                         None, None,
