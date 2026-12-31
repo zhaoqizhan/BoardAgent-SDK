@@ -10,7 +10,7 @@ from .providers import ProviderError, complete
 
 EVENTS = {
     "usb": r"\busb\b.*(?:disconnect|reset |device descriptor read|enumerat.*fail)",
-    "network": r"\beth0\b.*(?:link is down|link down|timeout|watchdog|lost carrier)",
+    "network": r"\b(?:eth\d+|en[a-z0-9]+)\b.*(?:link is down|link down|timeout|watchdog|lost carrier)",
     "disk": r"\b(?:I/O error|EXT4-fs error|mmc.*timeout|Buffer I/O error)\b",
     "temperature": r"thermal.*(?:throttl|critical|overheat)",
     "cpu": r"(?:soft lockup|hard lockup|CPU.*stall)",

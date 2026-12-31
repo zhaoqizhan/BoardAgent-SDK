@@ -78,7 +78,7 @@ function draw(){
 $("period").onchange=draw;window.addEventListener("resize",draw);
 function paint(){
   const s=statusData,x=s.inventory,v=s.samples.at(-1),root=x.filesystems["/"];
-  $("online").textContent=s.regression?.running?(s.regression.kind==="development"?"开发中":s.regression.kind==="diagnosis"?"诊断中":"回归中"):s.running?"体检中":"设备在线";
+  $("online").textContent=s.regression?.running?({development:"开发中",diagnosis:"诊断中",agent:"自主执行中"}[s.regression.kind]||"回归中"):s.running?"体检中":"设备在线";
   paintJob(s.regression);
   $("alias").textContent=s.board;$("version").textContent="BoardAgent  v"+s.version;
   $("name").textContent=x.model||s.board;$("system").textContent=[x.os,"Linux "+x.kernel,x.mem_total_kib?(x.mem_total_kib/1048576).toFixed(1)+" GiB 内存":null].filter(Boolean).join("　·　");
@@ -133,11 +133,12 @@ function show(r){
   }));el.append(actions);
   if(r.kind==="development"){
     renderAttempts(r,el)
-  }else if(r.kind==="diagnosis"){
+  }else if(r.kind==="diagnosis"||r.kind==="agent"){
     const m=r.metrics;
     el.append(row("规划方式",m.source));
     if(m.skill){
       actions.prepend(btn("复用技能",async()=>{
+        if(r.kind==="agent")return previewSkill(m.skill);
         try{
           const job=await api("regression",{skill:r.run_id});
           $("modal").close();paintJob(job);say("已在本地复用技能 · "+job.id.slice(0,8))
@@ -148,9 +149,10 @@ function show(r){
         a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
       }))
     }
-    if(m.analysis)el.append(node("h3","模型解读"),node("p",m.analysis));
+    if(m.analysis)el.append(node("h3",r.kind==="agent"&&!m.interpreted?"工具摘要":"模型解读"),node("p",m.analysis));
+    if(m.development)renderAttempts({metrics:m.development,run_id:r.run_id},el);
     el.append(node("h3","板端判定"));
-    for(const [name,[level,detail]] of Object.entries(r.checks))el.append(row(name+" · "+level,detail));
+    for(const [name,[level,detail]] of Object.entries(r.checks))el.append(row((m.catalog?.[name]||name)+" · "+level,detail));
     el.append(node("h3","执行过程"));
     for(const t of m.trace)el.append(row(t.seconds+" s · "+t.title,t.detail||""));
     for(const batch of m.rounds){
@@ -539,18 +541,19 @@ function planRegression(plan={targets:Object.keys(targets),count:5,interval:2},b
 let seenJob="",following="";
 function paintJob(job){
   if(!job)return;
-  const dev=job.kind==="development",diagnostic=job.kind==="diagnosis"||dev;
+  const dev=job.kind==="development",agentJob=job.kind==="agent",diagnostic=job.kind==="diagnosis"||dev||agentJob;
   const el=$("job"),signature=[job.id,job.done,job.running,job.stopping,job.phase,job.trace?.length].join("-");
   if(signature===seenJob)return;
   seenJob=signature;el.hidden=false;el.replaceChildren();
   $("regress").disabled=job.running;
+  $("autopilot").disabled=job.running;
   $("execute").disabled=$("generate").disabled=job.running;
   $("cmake").disabled=$("demo-build").disabled=job.running;
   const text=node("div"),bar=node("div",null,"buttons");el.append(text,bar);
   if(job.running){
     following=job.id;
     if(diagnostic){
-      text.append(node("strong",(dev?"开发任务 · ":"自主诊断 · ")+(job.stopping?"正在停止":job.phase)),
+      text.append(node("strong",(agentJob?"Agent · ":dev?"开发任务 · ":"自主诊断 · ")+(job.stopping?"正在停止":job.phase)),
         node("p",job.trace.at(-1)?.detail||"任务 "+job.id.slice(0,8)))
     }else text.append(node("strong",(job.stopping?"正在停止":"自动回归")+" · "+job.done+" / "+job.total+" 轮"+(job.retry?" · 已安排复测":"")));
     if(job.plan)text.append(node("p",job.plan.targets.map(k=>targets[k]).join("、")+" · 间隔 "+job.plan.interval+" 秒 · "+job.id.slice(0,8)));
@@ -567,7 +570,7 @@ function paintJob(job){
         if(r.metrics.analysis)say(r.metrics.analysis)
       }).catch(e=>notice(e.message))
     }
-    text.append(node("strong",job.error||(dev?"开发 ":diagnostic?"诊断 ":"回归 ")+job.verdict+" · "+job.reason));
+    text.append(node("strong",job.error||(agentJob?"Agent ":dev?"开发 ":diagnostic?"诊断 ":"回归 ")+job.verdict+" · "+job.reason));
     if(job.result)bar.append(btn("查看报告",async()=>{
       try{show(await api("runs/"+job.result))}catch(e){notice(e.message)}
     },"primary"));
@@ -737,5 +740,97 @@ async function projectDialog(selected=[]){
     },"primary"),btn("运行硬件示例",()=>{$("modal").close();view("dev");launchDev({op:"cmake",demo:true})}));
     el.append(info,bar)
   }catch(e){el.append(node("p",e.message))}
+}
+types.agent="Agent 自主任务";
+$("filter").add(new Option("Agent 自主任务","agent"));
+function option(text){
+  const label=node("label"),check=node("input");check.type="checkbox";label.append(check,node("span",text));return label
+}
+async function startAgent(payload,info){
+  const box=info.parentElement;
+  box.inert=true;
+  try{
+    const job=await api("agent",payload);
+    if(box.isConnected)$("modal").close();
+    if(payload.goal)say(payload.goal,"question");
+    rememberPlan(null);say("Agent 已启动 · "+job.id.slice(0,8));paintJob(job)
+  }catch(e){feedback(info,e.message,true)}
+  finally{box.inert=false}
+}
+$("autopilot").onclick=async()=>{
+  const el=modal("Agent 自主任务"),panel=node("div"),info=node("p");
+  el.append(panel);panel.append(node("p","描述目标，模型将从可用工具中选择并执行，最多使用 6 个工具。"));
+  const goal=node("textarea",null,"agentgoal");goal.placeholder="例如，看看联网是否稳定，再核对近期内核有没有掉线记录";
+  goal.maxLength=600;goal.value=$("message").value;goal.setAttribute("aria-label","任务目标");
+  const options=node("div",null,"agentopts"),code=option("允许隔离编程和自动修正"),attach=option("使用开发工作区当前编辑器的源码");
+  options.append(code,attach);attach.hidden=true;
+  code.firstChild.onchange=()=>attach.hidden=!code.firstChild.checked;
+  const bar=node("div",null,"buttons");
+  panel.append(goal,options,info,bar);goal.focus();
+  try{
+    const [tools,active]=await Promise.all([api("tools"),api("providers")]);
+    if(!panel.isConnected)return;
+    setConfig(active);code.hidden=!tools.program;
+    const model=active.profiles.find(p=>p.id===active.active)?.model||active.local;
+    panel.insertBefore(node("small",model+" · "+(active.mode==="local"?"本地选工具，异常时补查。":"会将目标和观察结果发至云端，编程修正可能发送源码和报错，最多 7 次请求。")),info);
+    bar.append(btn("开始任务",()=>{
+      if(!goal.value.trim())return goal.focus();
+      const payload={goal:goal.value.trim(),revision:active.revision,allow_code:code.firstChild.checked};
+      if(payload.allow_code){
+        payload.language=$("lang").value;
+        if(attach.firstChild.checked){
+          payload.source=$("codebox").value;
+          payload.language=$("filename").value.split(".").pop()
+        }
+      }
+      startAgent(payload,info)
+    },"primary"),btn("查看 "+Object.keys(tools).length+" 个工具",()=>$("library").click(),"link"))
+  }catch(e){feedback(info,e.message,true)}
+};
+async function previewSkill(skill){
+  const el=modal("技能预检"),info=node("p"),panel=node("div");el.append(panel);
+  try{
+    if(skill?.schema!==2||!Array.isArray(skill.steps)||!skill.steps.every(k=>typeof k==="string"))throw Error("请导入 v1.0 生成的技能 JSON");
+    const tools=await api("tools");
+    const missing=skill.steps.filter(k=>!Object.hasOwn(tools,k));
+    panel.append(node("p",skill.steps.map(k=>tools[k]?.label||k).join(" → ")));
+    if(missing.length)throw Error("本板缺少工具 "+missing.join("、"));
+    const consent=option("我已检查源码，允许本次在隔离环境运行");
+    if(skill.program)panel.append(node("pre",skill.program.source),consent);
+    const bar=node("div",null,"buttons");
+    bar.append(btn("本地复用",()=>{
+      if(skill.program&&!consent.firstChild.checked)return feedback(info,"请先核对源码",true);
+      startAgent({skill,allow_code:consent.firstChild.checked},info)
+    },"primary"));
+    panel.append(node("small","使用本板实时数据，不调用云端。"),bar)
+  }catch(e){feedback(info,e.message,true)}
+  panel.append(info)
+}
+$("library").onclick=async()=>{
+  const el=modal("工具与技能"),panel=node("div"),info=node("p");el.append(panel);
+  try{
+    const tools=await api("tools");
+    panel.append(node("h3","本板工具 · "+Object.keys(tools).length));
+    const grid=node("div",null,"toolset");
+    for(const [id,t] of Object.entries(tools)){
+      const badge=node("span",t.label);badge.title=id+" · "+t.group;grid.append(badge)
+    }
+    const upload=node("input");upload.type="file";upload.accept=".json";upload.hidden=true;
+    upload.onchange=async()=>{
+      try{
+        const file=upload.files[0];if(!file)return;
+        if(file.size>220000)throw Error("文件过大");
+        previewSkill(JSON.parse(await file.text()))
+      }catch(e){feedback(info,e.message,true)}
+    };
+    panel.append(grid,node("h3","成功任务 · 点击复用"),upload,btn("导入技能 JSON",()=>upload.click(),"link"),info);
+    const rows=(await api("runs")).filter(r=>r.kind==="agent"&&r.verdict==="PASS").slice(0,12);
+    if(!rows.length)panel.append(node("p","完成自主任务后，通过的步骤会保存在这里。"));
+    for(const r of rows){
+      if(!panel.isConnected)return;
+      const skill=(await api("runs/"+r.run_id)).metrics.skill;
+      if(skill)panel.append(btn(fmt(r.utc)+"　"+skill.steps.map(k=>tools[k]?.label||k).join(" → "),()=>previewSkill(skill),"skillitem"))
+    }
+  }catch(e){feedback(info,e.message,true)}
 }
 connect();

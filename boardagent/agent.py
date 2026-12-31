@@ -267,7 +267,7 @@ def ask(app, body):
                         observed_at=state["samples"][-1]["time"],
                         elapsed_ms=round(1000*(monotonic()-start)), **data)
 
-        if job and job.get("kind") in ("diagnosis","development") and re.fullmatch("停止诊断|取消诊断|停止任务|取消任务|停止开发|停止运行", q):
+        if job and job.get("kind") in ("diagnosis","development","agent") and re.fullmatch("停止诊断|取消诊断|停止任务|取消任务|停止开发|停止运行", q):
             if job["running"] and body.get("interactive") is True:
                 job = app.regression({"stop":job["id"]})
             return task_reply(job_status(job), job=job)

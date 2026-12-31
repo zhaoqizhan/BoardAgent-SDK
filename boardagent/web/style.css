@@ -68,3 +68,8 @@ dialog{color:inherit;border:none;width:min(610px,94%);max-height:88vh;border-rad
 #ports button{font-size:13px;padding:8px 11px}.port .devline input{max-width:74px;min-width:48px}
 .file-choice{display:block;padding:9px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .file-choice input{accent-color:var(--mint);margin-right:12px}
+.agentbar{display:flex;gap:8px;justify-content:space-between;align-items:center;margin:0 0 14px}
+.agentgoal{width:100%;min-height:96px;padding:12px;resize:vertical;font:inherit;border:1px solid var(--line);border-radius:10px}
+.agentopts{display:grid;gap:8px;margin:15px 0}.agentopts input{accent-color:var(--mint);margin-right:8px}
+.toolset{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}.toolset span{padding:5px 9px;background:#e7f6ef;color:#09604f;border-radius:7px;font-size:13px}
+#detail .skillitem{text-align:left;width:100%;margin-top:8px}

@@ -52,8 +52,8 @@ def describe(plan):
 
 
 def job_status(job, pending=None):
-    if job and job.get("kind") in ("diagnosis","development") and (job["running"] or not pending):
-        prefix = ("开发任务 " if job["kind"]=="development" else "诊断任务 ") + job["id"][:8] + " · "
+    if job and job.get("kind") in ("diagnosis","development","agent") and (job["running"] or not pending):
+        prefix = {"development":"开发任务 ","diagnosis":"诊断任务 ","agent":"Agent 任务 "}[job["kind"]] + job["id"][:8] + " · "
         if job["running"]:
             return prefix + ("正在停止" if job.get("stopping") else job["phase"])
         if job.get("error"):
@@ -76,15 +76,15 @@ def job_status(job, pending=None):
             f"\n{describe(job['plan'])}。{job['reason']}。报告 {job['result'][:8]}。")
 
 
-def extract(x):
+def extract(x, interface="eth0"):
     return dict(usb=x["usb"], cpu=x["cpu_online"],
                 disk={k: v["free_mib"] for k, v in x["filesystems"].items()},
                 temperature=x["thermal_millicelsius"].get("soc-thermal"),
-                network=dict(state=x["network_state"].get("eth0"), speed=x["network_speed_mbps"].get("eth0"),
-                             errors=x["net_errors"].get("eth0")))
+                network=dict(state=x["network_state"].get(interface), speed=x["network_speed_mbps"].get(interface),
+                             errors=x["net_errors"].get(interface)))
 
 
-def assess(key, base, value):
+def assess(key, base, value, interface="eth0"):
     if key == "usb":
         if base["error"] is not None or value["error"] is not None:
             return "BLOCKED", "USB 采集不完整"
@@ -99,9 +99,9 @@ def assess(key, base, value):
         return "PASS", f"{len(new)} 个非根设备，{len(value['buses'])} 条总线"
     if key == "network":
         if not value["state"] or not base["state"]:
-            return "BLOCKED", "未检测到 eth0"
+            return "BLOCKED", "未检测到 "+interface
         if value["state"] != "up":
-            return "FAIL", "eth0 " + value["state"]
+            return "FAIL", interface+" "+value["state"]
         old, new = base["errors"], value["errors"]
         if not old or not new or not all(v and v.isdigit() for v in old+new):
             return "BLOCKED", "错误计数缺失"
@@ -129,7 +129,7 @@ def assess(key, base, value):
     return ("WARN" if delta >= 10 else "PASS", f"{int(value)/1000:.1f} °C，相对基线 {delta:+.1f} °C")
 
 
-def run(board, plan, baseline=None, stop=None, progress=None):
+def run(board, plan, baseline=None, stop=None, progress=None, interface="eth0"):
     validate(plan)
     cancel = stop or threading.Event()
     keys = plan["targets"]
@@ -149,14 +149,14 @@ def run(board, plan, baseline=None, stop=None, progress=None):
         if cancel.is_set() or (i and cancel.wait(plan["interval"])):
             break
         snap = scan(board)
-        data = extract(snap["inventory"])
+        data = extract(snap["inventory"], interface)
         values = {k: data[k] for k in keys}
         if base is None:
             base = values
         findings = {}
         for key in keys:
-            level, detail = assess(key, base[key], values[key])
-            label = TARGETS[key]
+            level, detail = assess(key, base[key], values[key], interface)
+            label = TARGETS[key].replace("eth0",interface)
             findings[label] = [level, detail]
             if level != "PASS":
                 retry = True

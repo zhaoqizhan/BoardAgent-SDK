@@ -14,6 +14,7 @@ import time
 
 from . import __version__
 from . import regression, autonomy, workbench, hardware, projects
+from . import orchestrator
 from .agent import ask, MODEL
 from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
@@ -185,7 +186,34 @@ class Console:
         with self.job_lock:
             return self._start(None, None, development=task)
 
-    def _start(self, plan, base, diagnostic=None, development=None):
+    def tools(self):
+        catalog = orchestrator.discover(self, self.stop_job, lambda: None)
+        return {k:dict(label=v.label,group=v.group) for k,v in catalog.items()}
+
+    def agent_task(self, body):
+        allow = body.get("allow_code") is True
+        if "skill" in body:
+            try:
+                orchestrator.validate_skill(body["skill"],self.tools(),allow)
+            except ValueError as exc:
+                raise workbench.WorkspaceError(str(exc)) from exc
+            task = dict(skill=body["skill"],allow_code=allow)
+        else:
+            goal = body.get("goal")
+            if not isinstance(goal,str) or not 0<len(goal.strip())<=600:
+                raise ValueError()
+            self.providers.selection(body.get("revision"))
+            task = dict(goal=goal,revision=body["revision"],allow_code=allow)
+            if allow:
+                language = body.get("language","py")
+                if language not in ("py","c","cpp"):
+                    raise ValueError()
+                code = workbench.check_text(body.get("source",""))
+                task["program"] = dict(language=language,source=code)
+        with self.job_lock:
+            return self._start(None,None,agent_task=task)
+
+    def _start(self, plan, base, diagnostic=None, development=None, agent_task=None):
         if time.monotonic() < self.next_run or not self.action_lock.acquire(False):
             raise RuntimeError("busy")
         self.stop_job.clear()
@@ -195,15 +223,17 @@ class Console:
             self.job.update(kind="diagnosis", phase="准备诊断", trace=[])
         if development:
             self.job.update(kind="development", phase="准备开发环境", trace=[])
+        if agent_task:
+            self.job.update(kind="agent", phase="发现工具", trace=[])
         try:
-            threading.Thread(target=self._worker, args=(plan, base, diagnostic, development), daemon=True).start()
+            threading.Thread(target=self._worker, args=(plan, base, diagnostic, development, agent_task), daemon=True).start()
         except RuntimeError:
             self.job = None
             self.action_lock.release()
             raise
         return self.job
 
-    def _worker(self, plan, base, diagnostic, development):
+    def _worker(self, plan, base, diagnostic, development, agent_task):
         def update(phase, trace):
             with self.job_lock:
                 self.job = dict(self.job, phase=phase, trace=trace)
@@ -212,7 +242,9 @@ class Console:
                 self.job = dict(self.job, done=done, total=total, retry=retry)
         final = dict(error="采集或保存失败，请检查板端数据和目录权限")
         try:
-            if development and "files" in development:
+            if agent_task:
+                result = orchestrator.run(self, agent_task, self.stop_job, update)
+            elif development and "files" in development:
                 result = projects.build(self.board, self.workspace, development, workbench.snapshot(self.status()),
                                         self.stop_job, update)
             elif development:
@@ -292,6 +324,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, app.status())
         if self.path == "/api/hardware":
             return self.reply(200, hardware.inventory(app.status()["inventory"]))
+        if self.path == "/api/tools":
+            return self.reply(200, app.tools())
         if self.path == "/api/runs":
             return self.reply(200, app.listing())
         if self.path.startswith("/api/runs/"):
@@ -307,16 +341,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
-        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression", "/api/workspace", "/api/hardware"):
+        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression", "/api/workspace", "/api/hardware", "/api/agent"):
             return self.reply(404, {"error": "未知操作"})
         try:
             size = int(self.headers.get("Content-Length", "-1"))
-            limit = 262144 if self.path == "/api/workspace" else 32768
+            limit = 262144 if self.path in ("/api/workspace","/api/agent") else 32768
             if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             body = json.loads(self.rfile.read(size))
             app = self.server.app
-            if self.path == "/api/providers":
+            if self.path == "/api/agent":
+                result = app.agent_task(body)
+            elif self.path == "/api/providers":
                 result = app.providers.handle(body)
             elif self.path == "/api/ask":
                 result = ask(app, body)

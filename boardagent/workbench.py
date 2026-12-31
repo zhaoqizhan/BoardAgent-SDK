@@ -253,7 +253,7 @@ def repairable(name, attempt):
     return attempt["exit"] == 65 and "error:" in out
 
 
-def run(board, workspace, task, data, providers, stop, update):
+def run(board, workspace, task, data, providers, stop, update, local_fix=None):
     workspace.prepare()
     item = record(board, "local", "development")
     name = task["name"]
@@ -271,10 +271,14 @@ def run(board, workspace, task, data, providers, stop, update):
             if not source or index:
                 revision = task["revision"]
                 _, profile = providers.selection(revision)
-                metrics["engine"] = profile["model"] if profile else "本地模板"
+                use_fix = local_fix and source and not profile
+                metrics["engine"] = profile["model"] if profile else ("本地模型修正" if use_fix else "本地模板")
                 step("生成测试程序" if not source else "根据报错修正源码", metrics["engine"])
                 error = attempts[-1]["output"] if attempts else ""
-                source = generate(profile, name, goal, source, error) if profile else offline(name, goal, source, error)
+                if use_fix:
+                    source = local_fix(name, goal, source, error)
+                else:
+                    source = generate(profile, name, goal, source, error) if profile else offline(name, goal, source, error)
                 providers.selection(revision)
             if stop.is_set():
                 break

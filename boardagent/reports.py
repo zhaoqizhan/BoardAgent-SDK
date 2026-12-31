@@ -31,7 +31,7 @@ def render(result):
             rows += [f'## 第 {i} 次 · 退出码 {run["exit"]} · {run["seconds"]} s', "",
                      "~~~text", (run["error"] or run["output"]).replace("~~~","～"), "~~~", ""]
         rows += ["PASS 表示程序退出码为 0，检查覆盖范围取决于源码。各版本源码与快照见 result.json。"]
-    elif result["kind"] == "diagnosis":
+    elif result["kind"] in ("diagnosis","agent"):
         metrics = result["metrics"]
         rows += [f'**{result["verdict"]}**　{result["reason"]}', "", "## 执行过程", ""]
         for action in metrics["trace"]:
@@ -108,7 +108,7 @@ def save(result, root=Path("runs")):
     (directory / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n",
                                             encoding="utf-8")
     (directory / "report.md").write_text(render(result), encoding="utf-8")
-    if result["kind"] == "diagnosis" and result["metrics"].get("skill"):
+    if result["kind"] in ("diagnosis","agent") and result["metrics"].get("skill"):
         (directory / "skill.json").write_text(json.dumps(result["metrics"]["skill"], indent=2), encoding="utf8")
     return directory
 
