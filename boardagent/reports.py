@@ -23,6 +23,14 @@ def render(result):
             rows.append(f"| {safe(name)} | {level} | {safe(msg)} |")
         rows += ["", "INFO 为观测值，SKIP 表示未检测到对应资源。驱动和运行库可见不能证明推理、渲染或音视频功能。",
                  "短时抽测受系统负载及缓存影响。协商速率不代表吞吐量。"]
+    elif result["kind"] == "development":
+        metrics = result["metrics"]
+        rows += [f'**{result["verdict"]}**　{result["reason"]}', "",
+                 "源文件 " + metrics.get("saved", metrics["name"]), ""]
+        for i, run in enumerate(metrics["attempts"], 1):
+            rows += [f'## 第 {i} 次 · 退出码 {run["exit"]} · {run["seconds"]} s', "",
+                     "~~~text", (run["error"] or run["output"]).replace("~~~","～"), "~~~", ""]
+        rows += ["PASS 表示程序退出码为 0，检查覆盖范围取决于源码。各版本源码与快照见 result.json。"]
     elif result["kind"] == "diagnosis":
         metrics = result["metrics"]
         rows += [f'**{result["verdict"]}**　{result["reason"]}', "", "## 执行过程", ""]

@@ -266,12 +266,40 @@ def ask(app, body):
                         observed_at=state["samples"][-1]["time"],
                         elapsed_ms=round(1000*(monotonic()-start)), **data)
 
-        if job and job.get("kind") == "diagnosis" and re.fullmatch("停止诊断|取消诊断|停止任务|取消任务", q):
+        if job and job.get("kind") in ("diagnosis","development") and re.fullmatch("停止诊断|取消诊断|停止任务|取消任务|停止开发|停止运行", q):
             if job["running"] and body.get("interactive") is True:
                 job = app.regression({"stop":job["id"]})
             return task_reply(job_status(job), job=job)
-        if re.search("诊断进度|诊断.*(?:怎么样了|结束了吗|完成了吗)|查到哪|进行到哪|现在到哪|查完了吗|在干什么|查得怎么样", q):
+        if re.search("开发进度|运行进度|诊断进度|诊断.*(?:怎么样了|结束了吗|完成了吗)|查到哪|进行到哪|现在到哪|查完了吗|在干什么|查得怎么样", q):
             return task_reply(job_status(job, pending), job=job)
+        if body.get("interactive") is True:
+            line = None
+            file_action = re.fullmatch(r"(?:请|帮我)?(查看文件|读取文件|打开文件|运行|编译运行|运行文件)\s*([A-Za-z0-9_.-]+[.][A-Za-z0-9]+)", q)
+            if file_action:
+                line = ("run " if "运行" in file_action[1] else "cat ") + file_action[2]
+            elif re.fullmatch("工作区文件|查看工作区|列出工作区文件|文件列表", q):
+                line = "ls"
+            elif re.match(r"^终端[：: ]", q):
+                line = q[3:].strip()
+            if line:
+                result = app.develop(dict(op="terminal", line=line))
+                if result.get("id"):
+                    return task_reply("已启动开发任务 · "+result["id"][:8], job=result)
+                return task_reply((result["output"] or result["error"] or "没有输出")+
+                                  f"\n退出码 {result['exit']}")
+        if body.get("interactive") is True and re.search("生成|写个|写一个|编写", q) and re.search(
+                r"脚本|程序|python|C语言|C\+\+", q, re.I):
+            if re.match(r"^(?:请|帮我|请帮我)?(?:生成并运行|生成并执行|编写并运行)", q) and not re.search(
+                    r"不要|先别|不执行|不运行|[?？]", q):
+                if job and job["running"]:
+                    return task_reply("已有任务，未重复启动。"+job_status(job), job=job)
+                ext = "cpp" if re.search(r"C\+\+", q, re.I) else "c" if re.search(r"C语言|\bC\b", q, re.I) else "py"
+                work = app.develop(dict(op="generate", name="test."+ext, goal=q,
+                                   revision=body.get("revision"),
+                                   repair=bool(re.search("自动修正|自动修复|自动纠错", q))))
+                return task_reply("开发任务已启动 · "+work["id"][:8]+"，正在生成隔离测试程序。", job=work)
+            return task_reply("已将需求填入开发工作区。点击“生成并运行”后，板端会隔离执行程序并记录结果。",
+                              workspace=q)
         if re.search(r"开始.*[吗没嘛呢？?]|(?:没|未|不|还没)(?:有)?(?:开始|启动|执行)|"
                      r"启动了[吗没]|(?:测试|任务|回归).*(?:进度|状态|启动了没|在跑|在运行|结束了|完成了|还要多久)|"
                      r"第几轮|几轮了|跑完|进度如何|查看进度|进行到哪|还在跑|测完|执行了吗|测试了吗", q):

@@ -6,5 +6,6 @@ build/
 dist/
 runs/
 .boardagent-web/
+/workspace/
 .env
 .env.*

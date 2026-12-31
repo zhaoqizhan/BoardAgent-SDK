@@ -42,7 +42,8 @@ async function poll(){
   finally{loading=false}
 }
 function view(name){
-  for (const id of ["home","devices","history"])$(id).hidden=name!==id;
+  for (const id of ["home","devices","history","dev"])$(id).hidden=name!==id;
+  if(name==="dev")filesList();
   document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("selected",b.dataset.view===name));
   if(name==="history")refresh().catch(err=>notice(err.message));else draw();
   window.scrollTo(0,0)
@@ -76,7 +77,7 @@ function draw(){
 $("period").onchange=draw;window.addEventListener("resize",draw);
 function paint(){
   const s=statusData,x=s.inventory,v=s.samples.at(-1),root=x.filesystems["/"];
-  $("online").textContent=s.regression?.running?(s.regression.kind==="diagnosis"?"诊断中":"回归中"):s.running?"体检中":"设备在线";
+  $("online").textContent=s.regression?.running?(s.regression.kind==="development"?"开发中":s.regression.kind==="diagnosis"?"诊断中":"回归中"):s.running?"体检中":"设备在线";
   paintJob(s.regression);
   $("alias").textContent=s.board;$("version").textContent="BoardAgent  v"+s.version;
   $("name").textContent=x.model||s.board;$("system").textContent=[x.os,"Linux "+x.kernel,x.mem_total_kib?(x.mem_total_kib/1048576).toFixed(1)+" GiB 内存":null].filter(Boolean).join("　·　");
@@ -129,7 +130,9 @@ function show(r){
   actions.append(btn("下载 JSON",()=>{
     const a=node("a");a.download=r.run_id+".json";a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:"application/json"}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
   }));el.append(actions);
-  if(r.kind==="diagnosis"){
+  if(r.kind==="development"){
+    renderAttempts(r,el)
+  }else if(r.kind==="diagnosis"){
     const m=r.metrics;
     el.append(row("规划方式",m.source));
     if(m.skill){
@@ -227,6 +230,11 @@ async function ask(q){
     if(r.action==="check")confirmCheck(null);
     if("pending" in r)rememberPlan(r.pending);
     if(r.job)paintJob(r.job);
+    if(r.workspace){
+      view("dev");$("goal").value=r.workspace;
+      $("lang").value=/C\+\+/i.test(q)?"cpp":/C语言|\bC\b/i.test(q)?"c":"py";
+      $("goal").focus()
+    }
     if(r.report)show(await api("runs/"+r.report));
     if(r.action==="regression"){
       rememberPlan(null);
@@ -526,16 +534,17 @@ function planRegression(plan={targets:Object.keys(targets),count:5,interval:2},b
 let seenJob="",following="";
 function paintJob(job){
   if(!job)return;
-  const diagnostic=job.kind==="diagnosis";
+  const dev=job.kind==="development",diagnostic=job.kind==="diagnosis"||dev;
   const el=$("job"),signature=[job.id,job.done,job.running,job.stopping,job.phase,job.trace?.length].join("-");
   if(signature===seenJob)return;
   seenJob=signature;el.hidden=false;el.replaceChildren();
   $("regress").disabled=job.running;
+  $("execute").disabled=$("generate").disabled=job.running;
   const text=node("div"),bar=node("div",null,"buttons");el.append(text,bar);
   if(job.running){
     following=job.id;
     if(diagnostic){
-      text.append(node("strong","自主诊断 · "+(job.stopping?"正在停止":job.phase)),
+      text.append(node("strong",(dev?"开发任务 · ":"自主诊断 · ")+(job.stopping?"正在停止":job.phase)),
         node("p",job.trace.at(-1)?.detail||"任务 "+job.id.slice(0,8)))
     }else text.append(node("strong",(job.stopping?"正在停止":"自动回归")+" · "+job.done+" / "+job.total+" 轮"+(job.retry?" · 已安排复测":"")));
     if(job.plan)text.append(node("p",job.plan.targets.map(k=>targets[k]).join("、")+" · 间隔 "+job.plan.interval+" 秒 · "+job.id.slice(0,8)));
@@ -544,19 +553,105 @@ function paintJob(job){
       try{await api("regression",{stop:job.id})}catch(e){notice(e.message)}
     }))
   }else{
+    if(dev&&job.result&&(following===job.id||!$("dev").hidden))showDevelopment(job.result);
     if(following===job.id){
       following="";
-      say(job.error||"任务 "+job.id.slice(0,8)+" · "+job.verdict+" · "+job.reason+"。请点击“查看报告”核对逐轮结果。")
-      if(diagnostic&&job.result)api("runs/"+job.result).then(r=>{
+      say(job.error||"任务 "+job.id.slice(0,8)+" · "+job.verdict+" · "+job.reason+"。请点击“查看报告”核对结果。")
+      if(diagnostic&&!dev&&job.result)api("runs/"+job.result).then(r=>{
         if(r.metrics.analysis)say(r.metrics.analysis)
       }).catch(e=>notice(e.message))
     }
-    text.append(node("strong",job.error||(diagnostic?"诊断 ":"回归 ")+job.verdict+" · "+job.reason));
+    text.append(node("strong",job.error||(dev?"开发 ":diagnostic?"诊断 ":"回归 ")+job.verdict+" · "+job.reason));
     if(job.result)bar.append(btn("查看报告",async()=>{
       try{show(await api("runs/"+job.result))}catch(e){notice(e.message)}
     },"primary"));
     bar.append(btn("收起",()=>el.hidden=true,"link"));
     refresh().catch(e=>notice(e.message))
   }
+}
+types.development="开发运行";
+$("filter").add(new Option("开发运行","development"));
+const workspace=data=>api("workspace",data);
+let opened=null,dirty=false;
+function logOutput(text){
+  const output=$("output");
+  output.textContent=(output.textContent+"\n"+text).slice(-40000);
+  output.scrollTop=output.scrollHeight
+}
+function putSource(file){
+  if(dirty&&!confirm("放弃编辑器里尚未保存的改动？"))return;
+  opened=file;
+  $("filename").value=file.name;$("codebox").value=file.code;dirty=false;
+  const ext=file.name.split(".").pop();
+  if(["py","c","cpp"].includes(ext))$("lang").value=ext
+}
+async function filesList(){
+  try{
+    const data=await workspace({op:"list"});
+    $("sources").replaceChildren(new Option("打开文件",""),...data.files.map(f=>new Option(f,f)))
+  }catch(e){logOutput(e.message)}
+}
+$("filename").oninput=$("codebox").oninput=()=>dirty=true;
+$("sources").onchange=async e=>{
+  const name=e.target.value;if(!name)return;
+  e.target.value="";
+  try{putSource(await workspace({op:"read",name}))}catch(err){notice(err.message)}
+};
+$("newfile").onclick=()=>putSource({name:"main."+$("lang").value,code:""});
+$("savefile").onclick=async()=>{
+  const name=$("filename").value.trim(),code=$("codebox").value;
+  try{
+    const file=await workspace({op:"save",name,code,version:opened?.name===name?opened.version||"":""});
+    if(name===$("filename").value.trim()&&code===$("codebox").value){opened=file;dirty=false}
+    logOutput("已保存 "+name);await filesList()
+  }catch(e){notice(e.message)}
+};
+async function launchDev(data){
+  $("execute").disabled=$("generate").disabled=true;
+  try{
+    const job=await workspace({...data,revision:config.revision});
+    if(!job.id){logOutput((job.output||job.error||"")+" [退出 "+job.exit+"]");return}
+    logOutput("任务 "+job.id.slice(0,8)+" · "+job.phase);
+    paintJob(job)
+  }catch(e){logOutput(e.message);notice(e.message)}
+  finally{
+    if(!following)$("execute").disabled=$("generate").disabled=false
+  }
+}
+$("execute").onclick=()=>launchDev({op:"run",name:$("filename").value.trim(),code:$("codebox").value,repair:$("repair").checked});
+$("generate").onclick=()=>launchDev({op:"generate",name:"test."+$("lang").value,goal:$("goal").value.trim(),repair:$("repair").checked});
+$("terminal").onsubmit=e=>{
+  e.preventDefault();const line=$("command").value.trim();$("command").value="";
+  logOutput("$ "+line);launchDev({op:"terminal",line})
+};
+$("clearlog").onclick=()=>$("output").textContent="";
+function renderAttempts(r,el){
+  const m=r.metrics;
+  el.append(node("h3",m.saved?"已另存 "+m.saved:m.name));
+  m.attempts.forEach((attempt,i)=>{
+    const details=node("details");
+    details.open=i===m.attempts.length-1;
+    details.append(node("summary","第 "+(i+1)+" 次 · 退出 "+attempt.exit+" · "+attempt.seconds+" 秒"),
+      node("pre",attempt.error||attempt.output||"无输出"),node("pre",attempt.code),
+      btn("载入编辑器",()=>{
+        if($("modal").open)$("modal").close();
+        view("dev");putSource({name:"draft_"+r.run_id.slice(0,8)+"_"+(i+1)+"."+m.name.split(".").pop(),code:attempt.code});
+        $("codebox").focus()
+      }));
+    el.append(details)
+  })
+}
+async function showDevelopment(id){
+  try{
+    const r=await api("runs/"+id);
+    if($("dev").hidden){
+      const last=r.metrics.attempts.at(-1);
+      say((r.metrics.saved?"保存为 "+r.metrics.saved+"。\n":"")+
+          (last?.output||last?.error||r.reason).slice(0,800))
+    }
+    for(const a of r.metrics.attempts)logOutput(a.output+"\n"+(a.error||"")+" [退出 "+a.exit+"]");
+    logOutput(r.verdict+" · "+r.reason);
+    $("attempts").replaceChildren();renderAttempts(r,$("attempts"));await filesList()
+  }catch(e){logOutput(e.message)}
 }
 connect();

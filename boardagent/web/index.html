@@ -3,7 +3,7 @@
 <title>BoardAgent · 板端控制台</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script><link rel="icon" href="/board.svg"></head>
 <body>
 <header><div class="wrap bar"><strong class="logo"><i></i>BoardAgent</strong>
-<nav hidden><button data-view="home" class="selected">总览</button><button data-view="devices">外设资源</button><button data-view="history">测试记录</button></nav>
+<nav hidden><button data-view="home" class="selected">总览</button><button data-view="dev">开发工作区</button><button data-view="devices">外设资源</button><button data-view="history">测试记录</button></nav>
 <div class="topright"><span id="online">等待连接</span><button id="logout" hidden>退出</button></div></div></header>
 <form id="login" class="panel" hidden><img src="/board.svg" alt=""><h1>连接开发板</h1>
 <p>输入这台开发板的控制台访问码，或使用配对二维码。</p>
@@ -15,6 +15,26 @@
 <img src="/board.svg" alt="开发板示意图"></section>
 <section class="panel" id="job" hidden aria-live="polite"></section>
 <div class="columns"><div class="left">
+<section class="panel" id="dev" hidden>
+<div class="heading"><h2>开发工作区</h2><span class="tag PASS">板端隔离运行</span></div>
+<p>输入测试目标，或直接编辑单文件程序。运行时可读取当前板卡快照 board.json。</p>
+<div class="devline"><input id="goal" aria-label="开发目标" maxlength="600" placeholder="例如，检查 eth0 是否在线，打印协商速率">
+<select aria-label="生成语言" id="lang"><option value="py">Python</option><option value="c">C</option><option value="cpp">C++</option></select>
+<button class="primary" id="generate">生成并运行</button></div>
+<div class="devline"><select id="sources" aria-label="工作区文件"><option value="">打开文件</option></select>
+<input aria-label="文件名" id="filename" value="check.py"><button id="newfile">新建</button><button id="savefile">保存</button></div>
+<textarea id="codebox" aria-label="源码" autocomplete="off" spellcheck="false" wrap="off">import json
+
+with open("board.json") as f:
+    board = json.load(f)
+print(board["model"], board["cpu_online"])</textarea>
+<div class="devline"><label><input type="checkbox" id="repair"> 自动修正编程错误，最多 2 次</label><button class="primary" id="execute">编译运行</button></div>
+<small>仅本地支持常用 Python 检查模板和 print 拼写修正。启用云端后，生成会发送目标，修正还会发送源码和报错，可能计费。修正版另存。</small>
+<div class="heading"><h3>终端输出</h3><button class="link" id="clearlog">清空显示</button></div>
+<pre id="output" role="log">输入 ls 查看文件，cat board.json 查看板端快照，run 文件名 运行已保存的程序。</pre>
+<form id="terminal" class="devline"><input id="command" aria-label="终端命令" autocomplete="off" placeholder="pwd、ls、cat、head、tail、wc、uname -m、run" required><button>执行</button></form>
+<div id="attempts"></div>
+</section>
 <section id="home">
 <div class="readings" id="values"></div>
 <div class="panel chart"><div class="heading"><h2>实时趋势</h2><select id="period" aria-label="趋势时长"><option value="60">近 1 分钟</option><option value="300">近 5 分钟</option><option value="600">近 10 分钟</option></select></div>

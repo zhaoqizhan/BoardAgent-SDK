@@ -52,8 +52,8 @@ def describe(plan):
 
 
 def job_status(job, pending=None):
-    if job and job.get("kind") == "diagnosis" and (job["running"] or not pending):
-        prefix = "诊断任务 " + job["id"][:8] + " · "
+    if job and job.get("kind") in ("diagnosis","development") and (job["running"] or not pending):
+        prefix = ("开发任务 " if job["kind"]=="development" else "诊断任务 ") + job["id"][:8] + " · "
         if job["running"]:
             return prefix + ("正在停止" if job.get("stopping") else job["phase"])
         if job.get("error"):

@@ -13,7 +13,7 @@ import threading
 import time
 
 from . import __version__
-from . import regression, autonomy
+from . import regression, autonomy, workbench
 from .agent import ask, MODEL
 from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
@@ -49,6 +49,7 @@ class Console:
         self.action_lock = threading.Lock()
         self.next_run = 0
         self.info = None
+        self.workspace = workbench.Workspace(self.root.resolve().parent / "workspace")
         self.job = None
         self.stop_job = threading.Event()
         self.job_lock = threading.Lock()
@@ -121,7 +122,45 @@ class Console:
         with self.job_lock:
             return self._start(None, None, (question, revision, None))
 
-    def _start(self, plan, base, diagnostic=None):
+    def develop(self, body):
+        op = body.get("op")
+        ws = self.workspace
+        if op == "list":
+            return {"files":ws.listing()}
+        if op == "read":
+            return ws.read(body["name"])
+        if op == "save":
+            return ws.save(body["name"], body["code"], body.get("version", ""))
+        if op == "terminal":
+            argv = workbench.terminal(body["line"])
+            if argv[0] not in ("run", "python3") or argv[1] == "--version":
+                if not self.action_lock.acquire(False):
+                    raise RuntimeError("busy")
+                try:
+                    ws.prepare()
+                    return workbench.execute(ws, workbench.snapshot(self.status()), threading.Event(), argv=argv)
+                finally:
+                    self.action_lock.release()
+            body = dict(op="run", name=argv[1], code=ws.read(argv[1])["code"])
+            op = "run"
+        if op not in ("generate", "run"):
+            raise workbench.WorkspaceError("未知工作区操作")
+        name = workbench.valid(body["name"])
+        workbench.command(name)
+        code = workbench.check_text(body["code"]) if op == "run" else ""
+        goal = body.get("goal", "")
+        if (not isinstance(goal, str) or len(goal) > 600 or
+                not (goal if op == "generate" else code).strip()):
+            raise workbench.WorkspaceError("请填写任务描述或源码")
+        repair = body.get("repair") is True
+        revision = body.get("revision")
+        if op == "generate" or repair:
+            self.providers.selection(revision)
+        task = dict(name=name, code=code, goal=goal, repair=repair, revision=revision)
+        with self.job_lock:
+            return self._start(None, None, development=task)
+
+    def _start(self, plan, base, diagnostic=None, development=None):
         if time.monotonic() < self.next_run or not self.action_lock.acquire(False):
             raise RuntimeError("busy")
         self.stop_job.clear()
@@ -129,15 +168,17 @@ class Console:
                         done=0, total=plan["count"] if plan else 0, retry=False)
         if diagnostic:
             self.job.update(kind="diagnosis", phase="准备诊断", trace=[])
+        if development:
+            self.job.update(kind="development", phase="准备开发环境", trace=[])
         try:
-            threading.Thread(target=self._regress, args=(plan, base, diagnostic), daemon=True).start()
+            threading.Thread(target=self._worker, args=(plan, base, diagnostic, development), daemon=True).start()
         except RuntimeError:
             self.job = None
             self.action_lock.release()
             raise
         return self.job
 
-    def _regress(self, plan, base, diagnostic):
+    def _worker(self, plan, base, diagnostic, development):
         def update(phase, trace):
             with self.job_lock:
                 self.job = dict(self.job, phase=phase, trace=trace)
@@ -146,7 +187,10 @@ class Console:
                 self.job = dict(self.job, done=done, total=total, retry=retry)
         final = dict(error="采集或保存失败，请检查板端数据和目录权限")
         try:
-            if diagnostic:
+            if development:
+                result = workbench.run(self.board, self.workspace, development, workbench.snapshot(self.status()),
+                                       self.providers, self.stop_job, update)
+            elif diagnostic:
                 question, revision, skill = diagnostic
                 result = autonomy.run(self.board, question, self.stop_job, update,
                                       self.providers, revision, skill)
@@ -230,11 +274,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
-        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression"):
+        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression", "/api/workspace"):
             return self.reply(404, {"error": "未知操作"})
         try:
             size = int(self.headers.get("Content-Length", "-1"))
-            if not 0 < size <= 32768 or self.headers.get_content_type() != "application/json":
+            limit = 262144 if self.path == "/api/workspace" else 32768
+            if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             body = json.loads(self.rfile.read(size))
             app = self.server.app
@@ -244,11 +289,13 @@ class Handler(BaseHTTPRequestHandler):
                 result = ask(app, body)
             elif self.path == "/api/regression":
                 result = app.regression(body)
+            elif self.path == "/api/workspace":
+                result = app.develop(body)
             else:
                 result = app.examine(body)
         except Changed as error:
             return self.reply(409, {"error": str(error)})
-        except ProviderError as error:
+        except (ProviderError, workbench.WorkspaceError) as error:
             return self.reply(400, {"error": str(error)})
         except RuntimeError:
             return self.reply(429, {"error": "测试正在进行或冷却中，请稍后重试"})
