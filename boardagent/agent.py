@@ -310,8 +310,11 @@ def ask(app, body, delta=None):
         start = monotonic()
         q = q.strip()
         discussion = body.get("discussion") is True or discussion_only(q)
+        leaving_discussion = False
         if discussion and implementation_intent(q):
             discussion = False
+            leaving_discussion = bool(re.search(
+                r"开始任务|生成项目|生成工程|自测|自动测试|部署并测试", q, re.I))
         if discussion:
             revision = body.get("revision")
             mode, profile = app.providers.selection(revision)
@@ -333,7 +336,7 @@ def ask(app, body, delta=None):
                         observed_at=state["samples"][-1]["time"],
                         elapsed_ms=round(1000*(monotonic()-start)), **data)
 
-        if body.get("interactive") is True and body.get("autonomous") is True:
+        if body.get("interactive") is True and (body.get("autonomous") is True or leaving_discussion):
             context = body.get("discussion_context", "")
             if not isinstance(context, str):
                 raise ValueError()

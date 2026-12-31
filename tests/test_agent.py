@@ -87,6 +87,18 @@ class AgentTests(TestCase):
         self.assertTrue(result["autonomous"])
         self.assertEqual(self.app.develop.call_args.args[0]["op"], "project")
 
+    def test_backend_can_leave_stale_discussion_mode(self):
+        self.app.status.return_value["regression"] = None
+        self.app.develop.return_value = {"id": "c" * 24, "kind": "development", "running": True}
+        result = agent.ask(self.app, {
+            "question": "那你开始任务",
+            "discussion": True,
+            "interactive": True,
+            "discussion_context": "YOLO11-Pose 久坐监控项目",
+        })
+        self.assertTrue(result["autonomous"])
+        self.app.develop.assert_called_once()
+
     @patch("boardagent.agent.build_opener")
     def test_bad_tool(self, opener):
         data = {"choices": [{"message":{"content":'{"tools":["shell"]}'}}]}
