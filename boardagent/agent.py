@@ -210,6 +210,15 @@ def implementation_intent(text):
             text.strip(), re.I)))
 
 
+def project_intent(text):
+    """Recognize explicit requests that belong to the project generator."""
+    return bool(re.search(
+        r"(?:生成|创建|开发|实现|编写).{0,40}(?:项目|工程|系统|程序|代码)|"
+        r"(?:项目|工程).{0,20}(?:自测试|自动测试|自动修正)|"
+        r"(?:自测试|自动测试|自动修正|编译运行|生成项目)",
+        text.strip(), re.I))
+
+
 def discuss(profile, question, turns, delta=None):
     system = ("你是嵌入式系统设计顾问。只用自然语言讨论用户的问题，不生成程序。"
               "没有工具和板端观测，不得声称已操作设备。明确区分设计建议、假设和待验证项。"

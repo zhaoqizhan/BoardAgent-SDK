@@ -824,7 +824,10 @@ $("autopilot").onclick=async()=>{
   const el=modal("Agent 自主任务"),panel=node("div"),info=node("p");
   el.append(panel);panel.append(node("p","描述目标，模型将从可用工具中选择并执行，最多使用 6 个工具。"));
   const goal=node("textarea",null,"agentgoal");goal.placeholder="例如，看看联网是否稳定，再核对近期内核有没有掉线记录";
-  goal.maxLength=600;goal.value=$("message").value;goal.setAttribute("aria-label","任务目标");
+  goal.maxLength=600;
+  const prior=discussionTurns.at(-1)?.assistant||"";
+  goal.value=$("message").value+(prior?"\n\n前面的方案\n"+prior:"");
+  goal.setAttribute("aria-label","任务目标");
   const options=node("div",null,"agentopts"),code=option("允许隔离编程和自动修正"),attach=option("使用开发工作区当前编辑器的源码");
   options.append(code,attach);attach.hidden=true;
   code.firstChild.onchange=()=>attach.hidden=!code.firstChild.checked;
@@ -843,7 +846,9 @@ $("autopilot").onclick=async()=>{
       $("discussion").checked=true;$("discussion").onchange();ask(goal.value.trim())
     }),btn("开始任务",()=>{
       if(!goal.value.trim())return goal.focus();
-      const payload={goal:goal.value.trim(),revision:active.revision,allow_code:code.firstChild.checked};
+      const request=goal.value.trim();
+      const payload={goal:request,revision:active.revision,allow_code:code.firstChild.checked,
+        project:/(?:生成|创建|开发|实现|编写).{0,40}(?:项目|工程|系统|程序|代码)|(?:自测试|自动测试|自动修正|编译运行|开始任务)/i.test(request)};
       if(payload.allow_code){
         payload.language=$("lang").value;
         if(attach.firstChild.checked){

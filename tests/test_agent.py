@@ -99,6 +99,11 @@ class AgentTests(TestCase):
         self.assertTrue(result["autonomous"])
         self.app.develop.assert_called_once()
 
+    def test_project_intent(self):
+        self.assertTrue(agent.project_intent("根据方案生成项目，然后自测试"))
+        self.assertTrue(agent.project_intent("开始开发健康监控系统"))
+        self.assertFalse(agent.project_intent("检查网口是否稳定"))
+
     @patch("boardagent.agent.build_opener")
     def test_bad_tool(self, opener):
         data = {"choices": [{"message":{"content":'{"tools":["shell"]}'}}]}

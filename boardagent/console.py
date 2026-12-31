@@ -15,7 +15,7 @@ import time
 from . import __version__
 from . import regression, autonomy, workbench, hardware, projects
 from . import orchestrator
-from .agent import ask, MODEL, history_messages, discussion_only, implementation_intent
+from .agent import ask, MODEL, history_messages, discussion_only, implementation_intent, project_intent
 from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
 from .probe import collect
@@ -233,9 +233,17 @@ class Console:
             goal = body.get("goal")
             if not isinstance(goal,str) or not 0<len(goal.strip())<=600:
                 raise ValueError()
-            self.providers.selection(body.get("revision"))
+            revision = body.get("revision")
+            self.providers.selection(revision)
+            if body.get("project") is True or project_intent(goal) or (
+                    body.get("context") and re.search("开始任务|开始开发", goal, re.I)):
+                with self.job_lock:
+                    return self._start(
+                        None, None,
+                        development=dict(project_task=True, goal=goal.strip(), revision=revision),
+                        enqueue=body.get("enqueue") is True)
             history_messages(body.get("turns", []))
-            task = dict(goal=goal,revision=body["revision"],allow_code=allow,turns=body.get("turns", []),
+            task = dict(goal=goal,revision=revision,allow_code=allow,turns=body.get("turns", []),
                         discussion=body.get("discussion") is True)
             if allow:
                 language = body.get("language","py")
