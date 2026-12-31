@@ -330,6 +330,12 @@ def ask(app, body, delta=None):
             if not isinstance(context, str):
                 raise ValueError()
             goal = (q + ("\n方案上下文\n" + context[:420] if context else ""))[:600]
+            if body.get("project") is True:
+                started = app.develop(dict(op="project", goal=goal,
+                                           revision=body.get("revision")))
+                return task_reply("已启动自主工程开发 · "+started["id"][:8]+
+                                  "。将生成多文件清单、运行 self-test，并根据报错自动修正。", job=started,
+                                  autonomous=True, project=True)
             name = "health_monitor.py" if re.search("久坐|用眼|喝水|YOLO|健康", goal, re.I) else "agent_program.py"
             started = app.develop(dict(op="generate", name=name, goal=goal,
                                        revision=body.get("revision"), repair=True, application=True))

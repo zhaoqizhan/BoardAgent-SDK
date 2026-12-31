@@ -16,6 +16,8 @@ from .core import record
 from .providers import ProviderError, complete
 
 MAX_SOURCE = 32768
+MAX_PROJECT_FILES = 16
+MAX_PROJECT_BYTES = 131072
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,70}\.(?:py|c|cpp|h|hpp|txt|json)")
 FILES = threading.Lock()
 
@@ -34,6 +36,33 @@ def check_text(code):
     if not isinstance(code, str) or "\0" in code or len(code.encode()) > MAX_SOURCE:
         raise WorkspaceError("只支持 32 KiB 以内的 UTF-8 文本")
     return code
+
+
+def project_payload(text):
+    """Validate the model's JSON project manifest before any file is written."""
+    text = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", text.strip())
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise WorkspaceError("模型没有返回有效的工程 JSON") from exc
+    if (not isinstance(data, dict) or set(data) != {"entry", "files"} or
+            not isinstance(data["entry"], str) or not isinstance(data["files"], dict) or
+            not 1 <= len(data["files"]) <= MAX_PROJECT_FILES or data["entry"] not in data["files"]):
+        raise WorkspaceError("工程清单必须包含 entry 和 files")
+    files = {}
+    total = 0
+    for name, code in data["files"].items():
+        valid(name)
+        if name == "board.json" or not isinstance(code, str):
+            raise WorkspaceError("工程文件名或内容无效")
+        check_text(code)
+        total += len(code.encode())
+        if total > MAX_PROJECT_BYTES:
+            raise WorkspaceError("工程源码超过 128 KiB 限制")
+        files[name] = code
+    if not data["entry"].endswith(".py"):
+        raise WorkspaceError("当前自主工程运行入口必须是 Python 文件")
+    return dict(entry=data["entry"], files=files)
 
 
 class Workspace:
@@ -268,6 +297,73 @@ def generate_application(profile, name, goal, source, error):
     if not text:
         raise WorkspaceError("没有可用应用源码")
     return check_text(text+"\n")
+
+
+def generate_project(profile, goal, project, error):
+    system = ("你是嵌入式 Python 工程师。输出一个 JSON 工程清单，不要 Markdown。"
+              '格式必须是 {"entry":"main.py","files":{"main.py":"源码","state.py":"源码"}}。'
+              "最多 8 个文件，总源码不超过 128 KiB，文件名只能是英文安全文件名。目标如下\n"+goal+
+              "\n工程需要有清晰模块边界、配置项、结构化日志和 --self-test 模式。"
+              "默认执行 self-test，不能打开真实设备、联网或启动子进程。"
+              "真实摄像头、NPU 或第三方库不可用时，必须明确报错，不能伪造硬件通过。"
+              "久坐、用眼、喝水和提醒分别建模，时间状态使用单调时钟。"
+              "如果提供已有工程和错误，只修复错误，保留原功能和检查，不得删除失败判定。")
+    message = json.dumps(dict(goal=goal, project=project, error=error[-5000:]), ensure_ascii=False)
+    generation_profile = dict(profile)
+    generation_profile["effort"] = "low"
+    raw = complete(generation_profile, system, [dict(role="user", content=message)],
+                   timeout=300, max_tokens=4096, stream_long=False)
+    return project_payload(raw)
+
+
+def execute_project(workspace, data, project, stop):
+    with tempfile.TemporaryDirectory(dir=workspace.root) as folder:
+        stage = Path(folder)
+        (stage/"board.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+        for name, code in project["files"].items():
+            (stage/valid(name)).write_text(check_text(code), encoding="utf8")
+        return sandbox(stage, ["python3", "-I", "-u", project["entry"]], stop)
+
+
+def run_project(board, workspace, task, data, providers, stop, update):
+    workspace.prepare()
+    item = record(board, "local", "development")
+    goal, project = task.get("goal", ""), task.get("manifest")
+    attempts, steps = [], []
+    metrics = dict(name="project", attempts=attempts, trace=steps, snapshot=data)
+    def step(title, detail):
+        steps.append(dict(title=title, detail=detail))
+        update(title, list(steps))
+    verdict, reason = "ERROR", "未完成"
+    try:
+        for index in range(3):
+            if stop.is_set():
+                break
+            revision = task["revision"]
+            _, profile = providers.selection(revision)
+            if not profile:
+                raise WorkspaceError("多文件工程需要云端模型")
+            step("生成工程清单" if project is None else "修正工程", profile["model"])
+            project = generate_project(profile, goal, project, attempts[-1]["output"] if attempts else "")
+            step("运行工程 self-test", project["entry"]+" · 第 "+str(index+1)+" 次")
+            trial = execute_project(workspace, data, project, stop)
+            attempts.append(dict(trial, code=json.dumps(project,ensure_ascii=False,indent=2)))
+            if not trial["error"] and trial["exit"] == 0:
+                verdict, reason = "PASS", f"工程 self-test 正常退出，共运行 {index+1} 次"
+                break
+            verdict, reason = "FAIL", trial["error"] or f"工程退出码 {trial['exit']}"
+        if project and not stop.is_set():
+            saved = []
+            for name, code in project["files"].items():
+                target = name if name not in workspace.listing() else "agent_"+item["run_id"][:8]+"_"+name
+                workspace.save(target, code)
+                saved.append(target)
+            metrics.update(project=project, saved=saved)
+    except (WorkspaceError, ProviderError) as exc:
+        verdict, reason = "ERROR", str(exc)
+    if stop.is_set():
+        verdict, reason = "CANCELLED", "已停止开发任务"
+    return dict(item, verdict=verdict, reason=reason, metrics=metrics)
 
 
 def repairable(name, attempt):

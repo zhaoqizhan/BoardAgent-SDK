@@ -1,4 +1,5 @@
 import json
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -73,6 +74,23 @@ class WorkbenchTests(TestCase):
             result = w.run("dut", self.ws, task, {}, self.providers, Event(), Mock())
         generate.assert_called_once()
         self.assertEqual(result["verdict"], "PASS")
+
+    def test_project_manifest_and_self_test(self):
+        project = w.project_payload(json.dumps({
+            "entry":"main.py",
+            "files":{"main.py":"print('ok')\n","state.py":"VALUE=1\n"},
+        }))
+        self.assertEqual(project["entry"], "main.py")
+        with self.assertRaises(w.WorkspaceError):
+            w.project_payload('{"entry":"main.py","files":{"board.json":"bad"}}')
+        task = dict(project_task=True, goal="工程", revision="rev")
+        with patch("boardagent.workbench.generate_project", return_value=project), \
+             patch("boardagent.workbench.execute_project", return_value=self.ok):
+            result = w.run_project("dut", self.ws, task, {}, self.providers, Event(), Mock())
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual(self.ws.read("main.py")["code"], "print('ok')\n")
+        report = save(result, self.ws.root.parent/"runs")
+        self.assertIn("main.py", (report/"report.md").read_text())
 
     @patch("boardagent.workbench.complete", return_value="print(42)")
     @patch("boardagent.workbench.execute")

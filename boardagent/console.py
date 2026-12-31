@@ -145,6 +145,15 @@ class Console:
     def develop(self, body):
         op = body.get("op")
         ws = self.workspace
+        if op == "project":
+            goal = body.get("goal", "")
+            if not isinstance(goal, str) or not 0 < len(goal.strip()) <= 600:
+                raise workbench.WorkspaceError("请填写工程目标")
+            revision = body.get("revision")
+            self.providers.selection(revision)
+            with self.job_lock:
+                return self._start(None, None, development=dict(
+                    project_task=True, goal=goal.strip(), revision=revision))
         if op == "cmake":
             with self.job_lock:
                 if self.action_lock.locked():
@@ -250,6 +259,10 @@ class Console:
             elif development and "files" in development:
                 result = projects.build(self.board, self.workspace, development, workbench.snapshot(self.status()),
                                         self.stop_job, update)
+            elif development and development.get("project_task") is True:
+                result = workbench.run_project(self.board, self.workspace, development,
+                                               workbench.snapshot(self.status()), self.providers,
+                                               self.stop_job, update)
             elif development:
                 result = workbench.run(self.board, self.workspace, development, workbench.snapshot(self.status()),
                                        self.providers, self.stop_job, update)
@@ -261,6 +274,8 @@ class Console:
                 result = regression.run(self.board, plan, base, self.stop_job, progress)
             save(result, self.root)
             final = dict(result=result["run_id"], verdict=result["verdict"], reason=result["reason"])
+        except Exception as exc:
+            final = dict(error="任务执行异常（"+type(exc).__name__+"），已保留当前进度")
         finally:
             with self.job_lock:
                 self.job = dict(self.job, running=False, **final)

@@ -26,7 +26,8 @@ def render(result):
     elif result["kind"] == "development":
         metrics = result["metrics"]
         rows += [f'**{result["verdict"]}**　{result["reason"]}', "",
-                 "源文件 " + metrics.get("saved", metrics["name"]), ""]
+                 "源文件 " + (", ".join(metrics["saved"]) if isinstance(metrics.get("saved"), list)
+                              else str(metrics.get("saved", metrics["name"]))), ""]
         for i, run in enumerate(metrics["attempts"], 1):
             rows += [f'## 第 {i} 次 · 退出码 {run["exit"]} · {run["seconds"]} s', "",
                      "~~~text", (run["error"] or run["output"]).replace("~~~","～"), "~~~", ""]
