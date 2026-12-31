@@ -853,7 +853,8 @@ $("autopilot").onclick=async()=>{
       if(!goal.value.trim())return goal.focus();
       const request=goal.value.trim();
       const payload={goal:request,revision:active.revision,allow_code:code.firstChild.checked,
-        project:/(?:生成|创建|开发|实现|编写).{0,40}(?:项目|工程|系统|程序|代码)|(?:自测试|自动测试|自动修正|编译运行|开始任务)/i.test(request)};
+        project:/(?:生成|创建|开发|实现|编写).{0,40}(?:项目|工程|系统|程序|代码)|(?:自测试|自动测试|自动修正|编译运行|开始任务)/i.test(request),
+        environment:/(?:准备|配置|安装|检查|修复).{0,30}(?:环境|依赖|摄像头|模型|YOLO|RKNN)|(?:环境|依赖|摄像头|模型|YOLO|RKNN).{0,30}(?:准备|配置|安装|检查|修复)/i.test(request)};
       if(payload.allow_code){
         payload.language=$("lang").value;
         if(attach.firstChild.checked){

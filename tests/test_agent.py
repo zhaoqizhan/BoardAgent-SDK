@@ -103,6 +103,8 @@ class AgentTests(TestCase):
         self.assertTrue(agent.project_intent("根据方案生成项目，然后自测试"))
         self.assertTrue(agent.project_intent("开始开发健康监控系统"))
         self.assertFalse(agent.project_intent("检查网口是否稳定"))
+        self.assertTrue(agent.environment_intent("准备 YOLO 和摄像头环境"))
+        self.assertFalse(agent.environment_intent("网口回归测试"))
 
     @patch("boardagent.agent.build_opener")
     def test_bad_tool(self, opener):

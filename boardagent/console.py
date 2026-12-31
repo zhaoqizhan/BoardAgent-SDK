@@ -15,7 +15,8 @@ import time
 from . import __version__
 from . import regression, autonomy, workbench, hardware, projects
 from . import orchestrator
-from .agent import ask, MODEL, history_messages, discussion_only, implementation_intent, project_intent
+from .agent import (ask, MODEL, history_messages, discussion_only, implementation_intent,
+                    project_intent, environment_intent)
 from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
 from .probe import collect
@@ -283,6 +284,13 @@ class Console:
                 raise ValueError()
             revision = body.get("revision")
             self.providers.selection(revision)
+            if body.get("environment") is True or environment_intent(goal):
+                with self.job_lock:
+                    return self._start(
+                        None, None,
+                        agent_task=dict(environment=True, goal=goal.strip(),
+                                        revision=revision, apply=body.get("apply") is True),
+                        enqueue=body.get("enqueue") is True)
             if (body.get("project") is True or project_intent(goal)
                     or re.search("开始任务|开始开发", goal, re.I)):
                 with self.job_lock:

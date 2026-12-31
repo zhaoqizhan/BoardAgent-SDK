@@ -8,7 +8,7 @@ from time import monotonic
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.parse import urlsplit
 
-from . import agent, autonomy, hardware, regression, workbench, runtime
+from . import agent, autonomy, environment, hardware, regression, workbench, runtime
 from .core import record
 from .providers import complete, ProviderError, Changed
 
@@ -194,6 +194,8 @@ def summarize(profile, evidence):
 
 
 def run(app, task, stop, update):
+    if task.get("environment") is True:
+        return environment.run(app, task, stop, update)
     result = record(app.board,"local","agent")
     start = monotonic()
     steps, trace, evidence = [], [], {}

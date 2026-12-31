@@ -219,6 +219,14 @@ def project_intent(text):
         text.strip(), re.I))
 
 
+def environment_intent(text):
+    """Recognize requests to inspect or prepare board runtime dependencies."""
+    return bool(re.search(
+        r"(?:准备|配置|安装|检查|修复).{0,30}(?:环境|依赖|摄像头|模型|YOLO|RKNN)|"
+        r"(?:环境|依赖|摄像头|模型|YOLO|RKNN).{0,30}(?:准备|配置|安装|检查|修复)",
+        text.strip(), re.I))
+
+
 def discuss(profile, question, turns, delta=None):
     system = ("你是嵌入式系统设计顾问。只用自然语言讨论用户的问题，不生成程序。"
               "没有工具和板端观测，不得声称已操作设备。明确区分设计建议、假设和待验证项。"
