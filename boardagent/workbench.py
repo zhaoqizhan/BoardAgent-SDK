@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import selectors
 import shlex
 import stat
@@ -327,6 +328,22 @@ def execute_project(workspace, data, project, stop):
         runner = ("import sys,runpy;sys.path.insert(0,'.');"
                   "runpy.run_path(%r, run_name='__main__')" % project["entry"])
         return sandbox(stage, ["python3", "-I", "-u", "-c", runner], stop)
+
+
+def launch_project(workspace, data, project):
+    """Launch a saved Python project for explicit foreground application use."""
+    workspace.prepare()
+    runtime = workspace.root / (".runtime-" + secrets.token_hex(6))
+    runtime.mkdir(mode=0o700)
+    (runtime / "board.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+    for name, code in project["files"].items():
+        (runtime / valid(name)).write_text(check_text(code), encoding="utf8")
+    return runtime, subprocess.Popen(
+        ["/usr/bin/python3", "-u", project["entry"], "--run"],
+        cwd=runtime,
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(runtime)},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True)
 
 
 def run_project(board, workspace, task, data, providers, stop, update):

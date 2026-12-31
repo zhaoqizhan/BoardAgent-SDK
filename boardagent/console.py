@@ -53,6 +53,8 @@ class Console:
         self.workspace = workbench.Workspace(self.root.resolve().parent / "workspace")
         self.job = None
         self.pending = []
+        self.application_lock = threading.Lock()
+        self.application = None
         self.stop_job = threading.Event()
         self.job_lock = threading.Lock()
 
@@ -78,7 +80,8 @@ class Console:
                                    position=i + 1,
                                    goal=task.get("goal", "") if isinstance(task, dict) else ""))
             return dict(board=self.board, version=__version__, samples=list(self.history), regression=self.job,
-                        queue=queued, inventory=self.info, running=self.action_lock.locked())
+                        queue=queued, inventory=self.info, running=self.action_lock.locked(),
+                        application=self.application_status())
 
     def get(self, key):
         if not re.fullmatch("[0-9a-f]{32}", key):
@@ -136,6 +139,51 @@ class Console:
                     self.pending.pop(i)
                     return dict(item["job"], queued=False, cancelled=True)
         raise ValueError()
+
+    def application_status(self):
+        with self.application_lock:
+            item = self.application
+            if not item:
+                return None
+            proc = item["process"]
+            if item["running"] and proc.poll() is not None:
+                item["running"] = False
+                item["exit"] = proc.returncode
+            return {k: item.get(k) for k in ("id", "running", "started", "exit", "output", "run_id")}
+
+    def application_control(self, body):
+        if not isinstance(body, dict):
+            raise ValueError()
+        if set(body) == {"stop"}:
+            with self.application_lock:
+                item = self.application
+                if not item or item["id"] != body["stop"] or not item["running"]:
+                    raise ValueError()
+                item["process"].terminate()
+                item["running"] = False
+                item["exit"] = item["process"].wait(timeout=5)
+                return {k: item.get(k) for k in ("id", "running", "started", "exit", "output", "run_id")}
+        if set(body) != {"run_id"}:
+            raise ValueError()
+        report = self.get(body["run_id"])
+        if report.get("kind") != "development" or not report.get("metrics", {}).get("project"):
+            raise ValueError()
+        data = workbench.snapshot(self.status())
+        with self.application_lock:
+            if self.application and self.application.get("running"):
+                raise RuntimeError("应用已经在运行")
+            runtime, proc = workbench.launch_project(self.workspace, data, report["metrics"]["project"])
+            item = dict(id=secrets.token_hex(12), running=True, started=int(time.time()),
+                        exit=None, output="", run_id=body["run_id"], process=proc, runtime=runtime)
+            self.application = item
+        def collect_output():
+            output, _ = proc.communicate()
+            with self.application_lock:
+                item["output"] = output[-12000:]
+                item["running"] = False
+                item["exit"] = proc.returncode
+        threading.Thread(target=collect_output, daemon=True).start()
+        return {k: item.get(k) for k in ("id", "running", "started", "exit", "output", "run_id")}
 
     def diagnose(self, question, revision):
         with self.job_lock:
@@ -443,7 +491,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
-        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression", "/api/workspace", "/api/hardware", "/api/agent", "/api/queue"):
+        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression", "/api/workspace", "/api/hardware", "/api/agent", "/api/queue", "/api/application"):
             return self.reply(404, {"error": "未知操作"})
         try:
             size = int(self.headers.get("Content-Length", "-1"))
@@ -456,6 +504,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = app.agent_task(body)
             elif self.path == "/api/queue":
                 result = app.queue(body)
+            elif self.path == "/api/application":
+                result = app.application_control(body)
             elif self.path == "/api/providers":
                 result = app.providers.handle(body)
             elif self.path == "/api/ask":

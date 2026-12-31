@@ -702,7 +702,12 @@ function renderAttempts(r,el){
   el.append(node("h3",m.saved?"已另存 "+m.saved:m.name));
   if(m.project){
     const names=Object.keys(m.project).filter(n=>!["CMakeLists.txt","board_hw.h"].includes(n));
-    el.append(node("p",names.join(" · ")),btn("下载工程 ZIP",async()=>{
+    el.append(node("p",names.join(" · ")),btn("启动应用",async()=>{
+      try{
+        const app=await api("application",{run_id:r.run_id});
+        el.append(node("p","应用已启动 · "+app.id.slice(0,8)+"。请在运行状态中查看输出。"));
+      }catch(e){el.append(node("p",e.message))}
+    },"primary"),btn("下载工程 ZIP",async()=>{
       try{
         const res=await fetch("/api/runs/"+r.run_id+"/project.zip",{headers:{Authorization:"Bearer "+token}});
         if(!res.ok)throw Error("工程下载失败");
