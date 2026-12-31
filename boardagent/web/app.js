@@ -256,7 +256,7 @@ async function ask(q){
       {question:q,revision:config.revision,discussion,discussion_turns:discussionTurns,stream:true}:
       {question:q,previous,turns:[...turns,...discussionTurns].slice(-3),revision:config.revision,
        pending,interactive:true,stream:true,autonomous:leavingDiscussion,
-       project:leavingDiscussion&&/(?:完整|工程|多文件|CMake)/i.test(q),
+       project:leavingDiscussion&&/(?:完整|工程|多文件)/i.test(q),
        discussion_context:discussionTurns.at(-1)?.assistant||""},part=>{
         const chat=$("chat"),follow=chat.scrollHeight-chat.clientHeight-chat.scrollTop<50;
         if(!preview){
