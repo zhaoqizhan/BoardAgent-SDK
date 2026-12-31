@@ -91,8 +91,10 @@ function draw(){
     }
   })
 }
-let cameraTimer=null,cameraUrl="";
+let cameraTimer=null,cameraUrl="",cameraBusy=false;
 async function cameraFrame(){
+  if(cameraBusy)return;
+  cameraBusy=true;
   const device=$("camera-device").value;
   try{
     const res=await fetch("/api/camera/snapshot?device="+encodeURIComponent(device),{headers:{Authorization:"Bearer "+token},cache:"no-store"});
@@ -101,6 +103,7 @@ async function cameraFrame(){
     cameraUrl=url;image.src=url;image.hidden=false;if(old)URL.revokeObjectURL(old);
     $("camera-status").textContent=device+" · 已连接";
   }catch(err){$("camera-status").textContent=err.message}
+  finally{cameraBusy=false}
 }
 function toggleCamera(){
   const button=$("camera-toggle");

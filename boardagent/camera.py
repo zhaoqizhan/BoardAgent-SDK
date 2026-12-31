@@ -1,13 +1,22 @@
 """Authenticated single-frame capture for the web console preview."""
 from pathlib import Path
 import re
+import threading
 
 
 class CameraError(RuntimeError):
     pass
 
 
+LOCK = threading.Lock()
+
+
 def snapshot(device):
+    with LOCK:
+        return _snapshot(device)
+
+
+def _snapshot(device):
     if not isinstance(device, str) or not re.fullmatch(r"/dev/video[0-9]+", device):
         raise CameraError("摄像头节点无效")
     path = Path(device)
