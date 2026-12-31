@@ -24,6 +24,28 @@ python tools/build.py
 
 本项目在飞凌 OK3588 上统一部署到 `/userdata/BoardAgent`。升级前用 `findmnt -M /userdata` 确认数据分区已挂载，程序和回退版本放在该目录中，历史记录存放在 `runs/`，访问码与证书存放在 `.boardagent-web/`。保留已有记录和密钥，避免升级时重新生成。请使用普通用户运行，下方板端命令默认从此目录执行。
 
+## v0.9 外设调试和多文件工程
+
+在控制台「外设资源」查看驱动和节点，展开各接口标题可查看原始字段。助手支持“查看硬件接口”“查看 I²C 和 SPI”。板端受控接口与隔离构建分开，程序只读取本次 board.json 快照，不能打开宿主机的设备节点。
+
+| 接口 | 板端操作 | 限制 |
+| --- | --- | --- |
+| GPIO | 按芯片和线偏移查询方向、占用、使用者 | 不改变引脚。缺少字符设备权限时可查看带时间的管理员快照 |
+| UART | 独占业务串口，确认后在 115200 8N1 下回环 4 帧 | 需预先确认接线、电平、端口独占与夹具。禁止调试控制台 |
+| I²C | 枚举内核登记设备，经已绑定的 RTC 驱动读取日期时间 | 不扫描地址、不写寄存器。登记不等于器件应答 |
+| SPI | 读取驱动绑定及累计消息、字节、错误数 | 保持 RK806 等在用驱动绑定，不产生额外传输 |
+| CAN | 已启用的接口可监听 2 秒，最多 16 帧经典 CAN | 不启动接口、不改位速率、不发帧。记录中含接收到的帧数据 |
+
+GPIO 快照可由管理员核对 [采集脚本](tools/gpio-snapshot.py) 后，在板端部署目录手动生成。脚本使用 [Linux GPIO 字符设备 ABI](https://docs.kernel.org/userspace-api/gpio/chardev_v1.html)。更换开发板后需重新采集。控制台仍使用普通用户运行。
+
+```bash
+cd /userdata/BoardAgent
+sudo python3 -ISB gpio-snapshot.py > gpio-snapshot.json
+```
+
+在「开发工作区 → 运行硬件示例」或聊天输入“运行 CMake 硬件示例”。示例包含两个 C 文件和一个头文件。自定义工程可通过「CMake 工程」勾选最多 16 个已保存的 .c、.cpp、.h、.hpp 文件，或输入“构建 CMake 工程 periph_main.c periph.c periph.h”。由 SDK 生成单目标 CMakeLists.txt 和 board_hw.h，支持 C11 与 C++17。报告可以下载包含源码、构建描述与当次硬件快照的 ZIP。重新选择文件构建时读取工作区当前版本。
+
+Linux ARM64 glibc 环境可在部署目录执行 `python3 -IB install-cmake-arm64.py`。将 [安装脚本](tools/install-cmake-arm64.py) 复制到该目录即可。脚本从 PyPI 下载固定版本并校验 SHA-256，将 CMake 3.31.6 放在 runtime/cmake。构建环境还需要 GNU Make、GCC 或 G++，沿用单文件构建的隔离和资源限制。
 ## v0.8 板端开发工作区
 
 打开控制台的「开发工作区」，新建、打开和保存文件，点击「编译运行」执行编辑器当前内容。运行已保存的文件可以使用终端或直接对助手说下面这些话。

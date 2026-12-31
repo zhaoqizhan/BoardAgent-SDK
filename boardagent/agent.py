@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from .providers import Profiles, ProviderError, Changed, complete
 from .regression import describe, explicit_request, job_status, propose, validate
 from .autonomy import requested
+from . import hardware
 
 TOOLS = {
     "temperature": "温度、发热、散热",
@@ -273,6 +274,23 @@ def ask(app, body):
         if re.search("开发进度|运行进度|诊断进度|诊断.*(?:怎么样了|结束了吗|完成了吗)|查到哪|进行到哪|现在到哪|查完了吗|在干什么|查得怎么样", q):
             return task_reply(job_status(job, pending), job=job)
         if body.get("interactive") is True:
+            build = re.fullmatch(r"(?:请|帮我)?(?:创建并运行|构建|编译运行|运行)\s*CMake\s*(?:硬件示例|示例|工程\s+([\w.,， -]+))", q, re.I)
+            if build:
+                request = dict(op="cmake", demo=not build[1])
+                if build[1]:
+                    request["files"] = re.split("[,， ]+", build[1])
+                started = app.develop(request)
+                return task_reply("已启动 CMake 工程构建 · "+started["id"][:8], job=started)
+            topics = [k for k,pattern in (("gpio", "gpio"), ("uart", "uart|串口|ttyS"),
+                      ("i2c", "i[²2]c|rtc|硬件时钟"), ("spi", "spi"), ("can", r"CAN|can\d|can总线"))
+                      if re.search(pattern,q,0 if k=="can" else re.I)]
+            if (topics or q in ("查看硬件接口","外设调试")) and not re.search(
+                    "生成|编写|脚本|回归|工作区|终端|文件|运行|编译", q):
+                summary = hardware.summary(hardware.inventory(state["inventory"]))
+                detail = "\n".join(k.upper()+" · "+summary[k] for k in topics or summary)
+                if re.search("回环|发送|监听|写入|拉高|拉低|设置|输出", q):
+                    detail += "\n尚未执行收发或改变引脚状态。可在外设调试中核对端口和测试条件。"
+                return task_reply(detail, peripheral=True)
             line = None
             file_action = re.fullmatch(r"(?:请|帮我)?(查看文件|读取文件|打开文件|运行|编译运行|运行文件)\s*([A-Za-z0-9_.-]+[.][A-Za-z0-9]+)", q)
             if file_action:

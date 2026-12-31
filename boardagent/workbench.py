@@ -16,7 +16,7 @@ from .core import record
 from .providers import ProviderError, complete
 
 MAX_SOURCE = 32768
-NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,70}\.(?:py|c|cpp|h|txt|json)")
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,70}\.(?:py|c|cpp|h|hpp|txt|json)")
 FILES = threading.Lock()
 
 
@@ -86,12 +86,14 @@ class Workspace:
 
 
 def snapshot(state):
+    from .hardware import inventory
     x = state["inventory"]
     data = {k: x.get(k) for k in ("model", "cpu_online", "mem_total_kib", "mem_available_kib",
             "network_state", "network_speed_mbps", "net_errors", "thermal_millicelsius")}
     data.update(sample=state["samples"][-1], usb=x.get("usb"),
                 filesystems={k: dict(free_mib=v["free_mib"], total_mib=v["total_mib"])
                              for k, v in x.get("filesystems", {}).items()})
+    data["hardware"] = inventory(x)
     return data
 
 
@@ -122,7 +124,7 @@ def command(name):
     raise WorkspaceError("只支持运行 Python、C、C++ 源文件")
 
 
-def sandbox(folder, argv, stop):
+def sandbox(folder, argv, stop, cmake=None):
     start = monotonic()
     args = ["/usr/bin/setpriv", "--no-new-privs", "/usr/bin/bwrap",
             "--unshare-all", "--unshare-user", "--unshare-net", "--unshare-pid",
@@ -134,6 +136,12 @@ def sandbox(folder, argv, stop):
             "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", str(folder.resolve()), "/work",
             "--chdir", "/work", "--remount-ro", "/", "--", "/usr/bin/prlimit", "--cpu=6:6",
             "--as=268435456:268435456", "--fsize=4194304:4194304", "--nofile=48:48", "--core=0:0"]
+    if cmake:
+        pos = args.index("--dev")
+        args[pos:pos] = ["--ro-bind-try",str(cmake.resolve()),"/opt/cmake",
+                         "--ro-bind-try","/usr/share/cmake","/usr/share/cmake"]
+        for modules in Path("/usr/share").glob("cmake-[0-9]*"):
+            args[pos:pos] = ["--ro-bind", str(modules), str(modules)]
     if argv[0] != "sh":
         args.append("--nproc=0:0")
     args.extend(["--", *argv])
@@ -183,6 +191,7 @@ def execute(workspace, data, stop, name=None, source=None, argv=None):
 
 
 SCHEMA = ("board.json 是当前目录中只读的实机快照，包含 model、cpu_online（如 0-7 的字符串）、"
+          "hardware{gpio,uart,i2c:{adapters,clients,rtc},spi,can}，各项按设备名索引，rtc 记录含 date 和 time，"
           "mem_total_kib、mem_available_kib、sample{time,cpu,mem,temp}（百分比与摄氏度）、"
           "network_state、network_speed_mbps、net_errors（按网口名索引的字符串、字符串、两字符串数组）、"
           "thermal_millicelsius、filesystems{挂载点:{free_mib,total_mib}}、usb{error,devices,buses}。")

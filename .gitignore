@@ -7,5 +7,6 @@ dist/
 runs/
 .boardagent-web/
 /workspace/
+/gpio-snapshot.json
 .env
 .env.*

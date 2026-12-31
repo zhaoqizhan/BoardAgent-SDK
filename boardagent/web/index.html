@@ -17,7 +17,8 @@
 <div class="columns"><div class="left">
 <section class="panel" id="dev" hidden>
 <div class="heading"><h2>开发工作区</h2><span class="tag PASS">板端隔离运行</span></div>
-<p>输入测试目标，或直接编辑单文件程序。运行时可读取当前板卡快照 board.json。</p>
+<p>程序可读取 board.json 中的外设快照。多文件构建使用工作区中已保存的源码。</p>
+<div class="devline"><button id="cmake">CMake 工程</button><button id="demo-build">运行硬件示例</button><button class="link" data-view="devices">外设调试 →</button></div>
 <div class="devline"><input id="goal" aria-label="开发目标" maxlength="600" placeholder="例如，检查 eth0 是否在线，打印协商速率">
 <select aria-label="生成语言" id="lang"><option value="py">Python</option><option value="c">C</option><option value="cpp">C++</option></select>
 <button class="primary" id="generate">生成并运行</button></div>
@@ -42,7 +43,9 @@ print(board["model"], board["cpu_online"])</textarea>
 <canvas id="chart" role="img" aria-label="CPU、内存百分比及 SoC 温度曲线"></canvas><small id="tick"></small></div>
 <div class="panel"><div class="heading"><h2>最近记录</h2><button data-view="history" class="link">全部记录 →</button></div><div id="recent"></div></div>
 </section>
-<section id="devices" hidden class="panel"><h2>外设资源</h2><p>设备节点和驱动来自系统枚举，功能需单独验证。</p><div id="hardware"></div></section>
+<section id="devices" hidden class="panel"><div class="heading"><h2>外设调试</h2><button id="hw-refresh">刷新接口</button></div>
+<p>通过内核驱动查看设备状态。仅在确认接线后执行串口回环。</p>
+<div id="ports"></div><h3>系统资源</h3><div id="hardware"></div></section>
 <section id="history" hidden class="panel"><div class="heading"><h2>测试记录</h2><select id="filter" aria-label="记录筛选"><option value="">全部记录</option><option value="health">板级体检</option><option value="usb">USB 测试</option><option value="scan">硬件采集</option></select></div><p>选择记录查看证据，体检记录可作为下次对比的基线。</p><div id="list"></div></section>
 </div>
 <aside><section class="panel assistant"><div class="heading"><h2><b>✦</b> 板端助手</h2><button class="link" id="switcher">API 与模式</button></div>

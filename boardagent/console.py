@@ -13,7 +13,7 @@ import threading
 import time
 
 from . import __version__
-from . import regression, autonomy, workbench
+from . import regression, autonomy, workbench, hardware, projects
 from .agent import ask, MODEL
 from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
@@ -122,9 +122,34 @@ class Console:
         with self.job_lock:
             return self._start(None, None, (question, revision, None))
 
+    def peripheral(self, body):
+        if not self.action_lock.acquire(False):
+            raise RuntimeError("busy")
+        try:
+            result = hardware.probe(self.board, self.status()["inventory"], body)
+            if body.get("op") == "gpio" and result["verdict"] == "BLOCKED":
+                chip = result["metrics"]
+                path = self.root.parent / "gpio-snapshot.json"
+                if chip.get("node") and path.is_file() and not path.is_symlink():
+                    cache = json.loads(path.read_text(encoding="utf8"))
+                    lines = cache["controllers"].get(chip["node"], [])
+                    if len(lines) == int(chip["lines"]):
+                        chip.update(captured=cache["utc"], line=lines[body["offset"]])
+                        result.update(verdict="INFO", reason="无实时读取权限，显示历史线信息，请核对采集时间")
+            save(result, self.root)
+            return result
+        finally:
+            self.action_lock.release()
+
     def develop(self, body):
         op = body.get("op")
         ws = self.workspace
+        if op == "cmake":
+            with self.job_lock:
+                if self.action_lock.locked():
+                    raise RuntimeError("busy")
+                files = projects.demo(ws) if body.get("demo") is True else projects.sources(ws, body["files"])
+                return self._start(None, None, development=dict(files=files))
         if op == "list":
             return {"files":ws.listing()}
         if op == "read":
@@ -187,7 +212,10 @@ class Console:
                 self.job = dict(self.job, done=done, total=total, retry=retry)
         final = dict(error="采集或保存失败，请检查板端数据和目录权限")
         try:
-            if development:
+            if development and "files" in development:
+                result = projects.build(self.board, self.workspace, development, workbench.snapshot(self.status()),
+                                        self.stop_job, update)
+            elif development:
                 result = workbench.run(self.board, self.workspace, development, workbench.snapshot(self.status()),
                                        self.providers, self.stop_job, update)
             elif diagnostic:
@@ -262,10 +290,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, dict(app.providers.public(), local=MODEL))
         if self.path == "/api/status":
             return self.reply(200, app.status())
+        if self.path == "/api/hardware":
+            return self.reply(200, hardware.inventory(app.status()["inventory"]))
         if self.path == "/api/runs":
             return self.reply(200, app.listing())
         if self.path.startswith("/api/runs/"):
             try:
+                if self.path.endswith("/project.zip"):
+                    report = app.get(self.path[len("/api/runs/"):-len("/project.zip")])
+                    return self.reply(200, projects.archive(report), "application/zip")
                 return self.reply(200, app.get(self.path[len("/api/runs/"):]))
             except (ValueError, KeyError, OSError, TypeError, AttributeError):
                 pass
@@ -274,7 +307,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
-        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression", "/api/workspace"):
+        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression", "/api/workspace", "/api/hardware"):
             return self.reply(404, {"error": "未知操作"})
         try:
             size = int(self.headers.get("Content-Length", "-1"))
@@ -291,6 +324,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = app.regression(body)
             elif self.path == "/api/workspace":
                 result = app.develop(body)
+            elif self.path == "/api/hardware":
+                result = app.peripheral(body)
             else:
                 result = app.examine(body)
         except Changed as error:

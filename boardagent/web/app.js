@@ -44,6 +44,7 @@ async function poll(){
 function view(name){
   for (const id of ["home","devices","history","dev"])$(id).hidden=name!==id;
   if(name==="dev")filesList();
+  if(name==="devices")ports();
   document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("selected",b.dataset.view===name));
   if(name==="history")refresh().catch(err=>notice(err.message));else draw();
   window.scrollTo(0,0)
@@ -230,6 +231,10 @@ async function ask(q){
     if(r.action==="check")confirmCheck(null);
     if("pending" in r)rememberPlan(r.pending);
     if(r.job)paintJob(r.job);
+    if(r.peripheral){
+      $("chat").append(btn("打开外设调试",()=>view("devices"),"link"));
+      $("chat").scrollTop=$("chat").scrollHeight
+    }
     if(r.workspace){
       view("dev");$("goal").value=r.workspace;
       $("lang").value=/C\+\+/i.test(q)?"cpp":/C语言|\bC\b/i.test(q)?"c":"py";
@@ -540,6 +545,7 @@ function paintJob(job){
   seenJob=signature;el.hidden=false;el.replaceChildren();
   $("regress").disabled=job.running;
   $("execute").disabled=$("generate").disabled=job.running;
+  $("cmake").disabled=$("demo-build").disabled=job.running;
   const text=node("div"),bar=node("div",null,"buttons");el.append(text,bar);
   if(job.running){
     following=job.id;
@@ -628,12 +634,23 @@ $("clearlog").onclick=()=>$("output").textContent="";
 function renderAttempts(r,el){
   const m=r.metrics;
   el.append(node("h3",m.saved?"已另存 "+m.saved:m.name));
+  if(m.project){
+    const names=Object.keys(m.project).filter(n=>!["CMakeLists.txt","board_hw.h"].includes(n));
+    el.append(node("p",names.join(" · ")),btn("下载工程 ZIP",async()=>{
+      try{
+        const res=await fetch("/api/runs/"+r.run_id+"/project.zip",{headers:{Authorization:"Bearer "+token}});
+        if(!res.ok)throw Error("工程下载失败");
+        const a=node("a");a.href=URL.createObjectURL(await res.blob());a.download="board-"+r.run_id.slice(0,8)+".zip";a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+      }catch(e){el.append(node("p",e.message))}
+    }),btn("重新选择工程文件",()=>projectDialog(names),"link"))
+  }
   m.attempts.forEach((attempt,i)=>{
     const details=node("details");
     details.open=i===m.attempts.length-1;
     details.append(node("summary","第 "+(i+1)+" 次 · 退出 "+attempt.exit+" · "+attempt.seconds+" 秒"),
       node("pre",attempt.error||attempt.output||"无输出"),node("pre",attempt.code),
-      btn("载入编辑器",()=>{
+      m.project?node("small","CMakeLists.txt 由当前文件清单自动生成"):btn("载入编辑器",()=>{
         if($("modal").open)$("modal").close();
         view("dev");putSource({name:"draft_"+r.run_id.slice(0,8)+"_"+(i+1)+"."+m.name.split(".").pop(),code:attempt.code});
         $("codebox").focus()
@@ -653,5 +670,72 @@ async function showDevelopment(id){
     logOutput(r.verdict+" · "+r.reason);
     $("attempts").replaceChildren();renderAttempts(r,$("attempts"));await filesList()
   }catch(e){logOutput(e.message)}
+}
+types.peripheral="外设调试";
+$("filter").add(new Option("外设调试","peripheral"));
+$("hw-refresh").onclick=ports;
+async function ports(){
+  const el=$("ports");el.replaceChildren(node("p","正在读取外设…"));
+  try{
+    const hw=await api("hardware");el.replaceChildren();
+    function card(title,key,items,label,format,all=items){
+      const box=node("div",null,"port"),line=node("div",null,"devline"),select=node("select"),info=node("p");
+      box.id="port-"+key;select.setAttribute("aria-label",title);
+      const offset=node("input");offset.type="number";offset.min=0;offset.value=0;offset.setAttribute("aria-label","GPIO 线偏移");
+      for(const [k,v] of Object.entries(items))select.add(new Option(key==="gpio"?v.label+" · "+(v.node||k):k,k));
+      const run=btn(label,async()=>{
+        const data={op:key,device:select.value};
+        if(key==="gpio")data.offset=Number(offset.value);
+        if(key==="uart"){
+          data.confirmed=confirm("在 "+select.value+" 以 115200 8N1 发送 4 帧数据。请确认独占该业务口、电平匹配且已连接 TX/RX 回环夹具。");
+          if(!data.confirmed)return
+        }
+        run.disabled=true;
+        try{const r=await api("hardware",data);show(r);await refresh()}
+        catch(e){notice(e.message)}
+        finally{select.onchange()}
+      },"primary");
+      select.onchange=()=>{
+        const v=items[select.value];
+        run.disabled=!v||(key==="uart"&&(!!v.blocked||!v.accessible));
+        info.textContent=v?format(v):"未找到可操作的设备";
+        if(key==="gpio"&&v){offset.max=v.lines-1;offset.value=0}
+      };
+      select.onchange();line.append(select);
+      if(key==="gpio")line.append(offset);
+      line.append(run);
+      const details=node("details");
+      details.append(node("summary",title),node("pre",JSON.stringify(all,null,2)));
+      box.append(details,line,info);el.append(box)
+    }
+    card("GPIO · "+Object.keys(hw.gpio).length+" 个控制器","gpio",hw.gpio,"读取线信息",
+      v=>v.lines+" 条线 · "+(v.readable?"按偏移查询占用和方向":"无实时读取权限，可查询已有快照"));
+    card("UART · 串口回环","uart",hw.uart,"回环测试",
+      v=>v.blocked||(!v.accessible?"无读写权限":(v.driver||"业务串口")+" · 需连接回环夹具"));
+    card("I²C · "+Object.keys(hw.i2c.adapters).length+" 条总线 / "+Object.keys(hw.i2c.clients).length+" 个登记设备",
+      "rtc",hw.i2c.rtc,"读取时钟",v=>v.name+" · "+v.date+" "+v.time,hw.i2c);
+    card("SPI · 内核驱动","spi",hw.spi,"读取统计",v=>v.driver+" · 累计消息 "+(v.stats.messages||"未知")+" · 错误 "+(v.stats.errors||"未知"));
+    card("CAN · 只接收","can",hw.can,"监听 2 秒",v=>(v.up?"已启用":"未启用")+" · RX "+v.stats.rx_packets+" / TX "+v.stats.tx_packets);
+  }catch(e){el.replaceChildren(node("p",e.message))}
+}
+$("demo-build").onclick=()=>launchDev({op:"cmake",demo:true});
+$("cmake").onclick=()=>projectDialog();
+async function projectDialog(selected=[]){
+  const el=modal("CMake 工程");
+  el.append(node("p","选择已保存的源文件和头文件。构建时自动生成 CMakeLists.txt、board_hw.h 及本次 board.json 快照。"));
+  try{
+    const names=(await workspace({op:"list"})).files.filter(n=>/\.(c|cpp|h|hpp)$/.test(n)&&n!=="board_hw.h");
+    for(const name of names){
+      const item=node("label",null,"file-choice"),input=node("input");
+      input.type="checkbox";input.value=name;input.checked=selected.includes(name);item.append(input,node("span",name));el.append(item)
+    }
+    const bar=node("div",null,"buttons"),info=node("p",null,"warning");
+    bar.append(btn("构建并运行",()=>{
+      const files=Array.from(el.querySelectorAll(":checked"),c=>c.value);
+      if(!files.some(n=>/\.(c|cpp)$/.test(n))||files.length>16){info.textContent="需选择至少一个源文件，合计不超过 16 个文件。";return}
+      $("modal").close();view("dev");launchDev({op:"cmake",files})
+    },"primary"),btn("运行硬件示例",()=>{$("modal").close();view("dev");launchDev({op:"cmake",demo:true})}));
+    el.append(info,bar)
+  }catch(e){el.append(node("p",e.message))}
 }
 connect();
