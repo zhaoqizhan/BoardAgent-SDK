@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+case "${1-}" in
+  install-python)
+    export DEBIAN_FRONTEND=noninteractive
+    /usr/bin/apt-get update
+    /usr/bin/apt-get install -y python3-pip python3-opencv python3-numpy
+    ;;
+  prepare-model-dir)
+    owner=$(/usr/bin/stat -c '%U:%G' /userdata/BoardAgent 2>/dev/null || echo forlinx:forlinx)
+    /usr/bin/install -d -m 0750 /userdata/BoardAgent/models
+    /usr/bin/chown "$owner" /userdata/BoardAgent/models
+    ;;
+  status)
+    /usr/bin/stat -c '%U:%G %a %n' /userdata/BoardAgent/models 2>/dev/null || true
+    ;;
+  *)
+    echo "unsupported environment action" >&2
+    exit 64
+    ;;
+esac

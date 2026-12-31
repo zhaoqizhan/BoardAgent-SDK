@@ -289,7 +289,8 @@ class Console:
                     return self._start(
                         None, None,
                         agent_task=dict(environment=True, goal=goal.strip(),
-                                        revision=revision, apply=body.get("apply") is True),
+                                        revision=revision, apply=body.get("apply") is True,
+                                        root=body.get("root") is True),
                         enqueue=body.get("enqueue") is True)
             if (body.get("project") is True or project_intent(goal)
                     or re.search("开始任务|开始开发", goal, re.I)):

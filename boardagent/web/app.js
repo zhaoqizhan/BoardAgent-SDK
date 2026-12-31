@@ -833,8 +833,9 @@ $("autopilot").onclick=async()=>{
   const prior=discussionTurns.at(-1)?.assistant||"";
   goal.value=$("message").value+(prior?"\n\n前面的方案\n"+prior:"");
   goal.setAttribute("aria-label","任务目标");
-  const options=node("div",null,"agentopts"),code=option("允许隔离编程和自动修正"),attach=option("使用开发工作区当前编辑器的源码");
-  options.append(code,attach);attach.hidden=true;
+  const options=node("div",null,"agentopts"),code=option("允许隔离编程和自动修正"),attach=option("使用开发工作区当前编辑器的源码"),root=option("允许 root 环境准备");
+  root.firstChild.checked=true;
+  options.append(code,attach,root);attach.hidden=true;
   code.firstChild.onchange=()=>attach.hidden=!code.firstChild.checked;
   const bar=node("div",null,"buttons");
   panel.append(goal,options,info,bar);goal.focus();
@@ -853,8 +854,10 @@ $("autopilot").onclick=async()=>{
       if(!goal.value.trim())return goal.focus();
       const request=goal.value.trim();
       const payload={goal:request,revision:active.revision,allow_code:code.firstChild.checked,
+        root:root.firstChild.checked,
         project:/(?:生成|创建|开发|实现|编写).{0,40}(?:项目|工程|系统|程序|代码)|(?:自测试|自动测试|自动修正|编译运行|开始任务)/i.test(request),
         environment:/(?:准备|配置|安装|检查|修复).{0,30}(?:环境|依赖|摄像头|模型|YOLO|RKNN)|(?:环境|依赖|摄像头|模型|YOLO|RKNN).{0,30}(?:准备|配置|安装|检查|修复)/i.test(request)};
+      payload.apply=payload.environment&&payload.root;
       if(payload.allow_code){
         payload.language=$("lang").value;
         if(attach.firstChild.checked){

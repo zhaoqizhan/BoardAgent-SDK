@@ -9,6 +9,7 @@ import time
 from .core import record
 
 MODULES = ("cv2", "numpy", "ultralytics", "rknnlite")
+HELPER = Path("/usr/local/sbin/boardagent-env")
 
 
 def inspect(root=Path("/")):
@@ -53,6 +54,31 @@ def run(app, task, stop, update):
     step("扫描 RKNN 运行库", "已发现" if data["libraries"]["librknnrt.so"] else "未发现")
     step("扫描模型文件", ", ".join(data["models"]) if data["models"] else "未发现 .rknn/.onnx/.pt 模型")
     missing = [name for name, present in data["python_modules"].items() if not present]
+    actions = []
+    if task.get("apply") is True and task.get("root") is True:
+        if not HELPER.is_file():
+            data["root_error"] = "缺少受控 root 助手，请先安装 /usr/local/sbin/boardagent-env"
+        else:
+            if any(name in missing for name in ("cv2", "numpy")):
+                actions.append("install-python")
+            if not data["models"]:
+                actions.append("prepare-model-dir")
+            for action in actions:
+                if stop.is_set():
+                    break
+                step("执行 root 环境动作", action)
+                try:
+                    proc = subprocess.run(["sudo", "-n", str(HELPER), action],
+                                          capture_output=True, text=True, timeout=300)
+                    data.setdefault("root_actions", []).append(dict(
+                        action=action, exit=proc.returncode,
+                        output=(proc.stdout + proc.stderr)[-3000:]))
+                except (OSError, subprocess.SubprocessError) as exc:
+                    data.setdefault("root_actions", []).append(
+                        dict(action=action, exit=-1, output=type(exc).__name__))
+            refreshed = inspect()
+            data.update(refreshed)
+            missing = [name for name, present in data["python_modules"].items() if not present]
     if not data["video_devices"]:
         reason = "未发现视频节点"
         verdict = "BLOCKED"
@@ -63,6 +89,8 @@ def run(app, task, stop, update):
         if not data["models"]:
             commands.append("把 YOLO11-Pose 的 .rknn 或 .pt 文件放入 /userdata/BoardAgent/models")
         data["recommended_actions"] = commands
+        if data.get("root_error"):
+            data["recommended_actions"].insert(0, data["root_error"])
         reason = "摄像头已发现，但仍缺少依赖或模型。需要执行环境准备动作"
         verdict = "WARN"
     else:
@@ -70,4 +98,5 @@ def run(app, task, stop, update):
         verdict = "PASS"
     step("环境准备结论", reason)
     return dict(result, verdict=verdict, reason=reason,
-                metrics=dict(environment=data, trace=trace, apply=task.get("apply") is True))
+                metrics=dict(environment=data, trace=trace,
+                             apply=task.get("apply") is True, root=task.get("root") is True))
