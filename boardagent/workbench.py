@@ -307,6 +307,8 @@ def generate_project(profile, goal, project, error):
               "默认执行 self-test，不能打开真实设备、联网或启动子进程。"
               "真实摄像头、NPU 或第三方库不可用时，必须明确报错，不能伪造硬件通过。"
               "久坐、用眼、喝水和提醒分别建模，时间状态使用单调时钟。"
+              "输出前必须逐条检查 self-test 的断言与实际实现一致，时间阈值使用明确的 >= 语义，"
+              "同一时间点不能重复触发同一提醒，所有 import 的本地模块必须包含在 files 中。"
               "如果提供已有工程和错误，只修复错误，保留原功能和检查，不得删除失败判定。")
     message = json.dumps(dict(goal=goal, project=project, error=error[-5000:]), ensure_ascii=False)
     generation_profile = dict(profile)
