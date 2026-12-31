@@ -48,13 +48,20 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def plan(question, previous):
+def local_chat(payload, timeout):
     url = urlsplit(BASE)
     local = url.hostname in ("127.0.0.1", "localhost", "::1")
     if not local:
         raise ValueError("remote provider not enabled")
     if url.scheme not in ("https", "http") or url.username or url.query or url.fragment:
         raise ValueError("invalid endpoint")
+    req = Request(BASE+"/chat/completions", data=json.dumps(payload).encode(),
+                  headers={"Content-Type":"application/json"})
+    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=timeout) as response:
+        return json.loads(response.read(65536))["choices"][0]["message"]["content"]
+
+
+def plan(question, previous):
     labels = dict(zip(("温度","内存","CPU","磁盘","网口","USB","串口","AI加速器","音视频",
                        "系统信息","历史报告","新体检","对比","其他"), TOOLS))
     choices = {"type": "array", "items": {"type": "string", "enum": list(labels)},
@@ -70,11 +77,7 @@ def plan(question, previous):
                    messages=[{"role":"system","content":system},
                              {"role":"user","content":question+"\n/no_think"}],
                    response_format={"type":"json_schema","json_schema":{"name":"plan","schema":schema}})
-    headers = {"Content-Type":"application/json"}
-    req = Request(BASE+"/chat/completions", data=json.dumps(payload).encode(), headers=headers)
-    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=12) as response:
-        msg = json.loads(response.read(65536))["choices"][0]["message"]["content"]
-    parsed = json.loads(msg)
+    parsed = json.loads(local_chat(payload, 12))
     if not isinstance(parsed, dict) or set(parsed) != {"tools"}:
         raise ValueError("unexpected response")
     selected = parsed["tools"]
@@ -168,7 +171,7 @@ def trend(samples):
     return "，".join(parts)
 
 
-def diagnose(app, state, profile, q, turns, revision, previous):
+def history_messages(turns):
     if not isinstance(turns, list) or len(turns) > 3:
         raise ValueError()
     messages = []
@@ -177,6 +180,38 @@ def diagnose(app, state, profile, q, turns, revision, previous):
             if not isinstance(turn[key], str) or len(turn[key]) > limit:
                 raise ValueError()
             messages.append(dict(role=key, content=turn[key]))
+    return messages
+
+
+def discussion_only(text):
+    """Honor explicit no-action instructions even on the task endpoint."""
+    return bool(re.search(
+        r"(?:只|仅|先|纯)(?:做|进行)?(?:讨论|探讨|聊聊|聊一下|聊方案|给方案)|"
+        r"(?:不|别|无需|禁止|不要|不用|不必|不需要|不允许)(?:再|去|实际|直接|进行|任何|调用任何)*"
+        r"(?:操作(?:这块|我的)?(?:开发板|板子|板端|硬件)|动(?:开发板|板子)|调用工具|执行(?:任务|测试|命令))|"
+        r"\b(?:discussion only|do not (?:use tools|touch the board))\b", text, re.I))
+
+
+def discuss(profile, question, turns, delta=None):
+    system = ("你是嵌入式系统设计顾问。只用自然语言讨论用户的问题，不生成程序。"
+              "没有工具和板端观测，不得声称已操作设备。明确区分设计建议、假设和待验证项。"
+              "直接回答，不输出工具调用或 JSON。使用清晰的小标题和短段落。一般在 800 字以内，按需展开。")
+    messages = history_messages(turns) + [dict(role="user",content=question)]
+    if profile:
+        return complete(profile, system, messages, timeout=110, max_tokens=4096, delta=delta)
+    try:
+        messages[-1]["content"] += "\n/no_think"
+        text = local_chat(dict(model=MODEL, max_tokens=768, stream=False,
+                               messages=[dict(role="system",content=system)]+messages), 110)
+        if isinstance(text, str) and 0 < len(text.strip()) <= 8000:
+            return text.strip()
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    raise ProviderError("本地模型未能完成讨论，请检查本地服务或切换云端模型")
+
+
+def diagnose(app, state, profile, q, turns, revision, previous):
+    messages = history_messages(turns)
     labels = {k: TOOLS[k] for k in RULES}
     labels["trend"] = "最近 CPU、内存、温度变化范围和均值"
     if re.search("报告|记录|历史|上次.*结果", q):
@@ -243,7 +278,7 @@ def diagnose(app, state, profile, q, turns, revision, previous):
     raise ProviderError("云端未按只读工具协议回答")
 
 
-def ask(app, body):
+def ask(app, body, delta=None):
     if not isinstance(body, dict):
         raise ValueError()
     q, previous = body.get("question"), body.get("previous", [])
@@ -255,8 +290,18 @@ def ask(app, body):
         raise RuntimeError("busy")
     try:
         start = monotonic()
-        state = app.status()
         q = q.strip()
+        if body.get("discussion") is True or discussion_only(q):
+            revision = body.get("revision")
+            mode, profile = app.providers.selection(revision)
+            if mode == "local":
+                profile = None
+            text = discuss(profile, q, body.get("discussion_turns", []), delta)
+            app.providers.selection(revision)
+            return dict(answer=text, mode="只讨论 · "+(profile["model"] if profile else MODEL),
+                        discussion=True, tools=[], action=None, cloud=bool(profile),
+                        elapsed_ms=round(1000*(monotonic()-start)))
+        state = app.status()
         job = state.get("regression")
         pending = body.get("pending")
         if pending is not None:

@@ -85,10 +85,57 @@ def load_gateway(path):
     return dict(base=base, actor=actor)
 
 
-def request(profile, path, payload=None, timeout=18):
+def read_events(response, key, delta, deadline):
+    size, text, sent = 0, "", 0
+    items = []
+    while True:
+        line = response.readline(1048577)
+        size += len(line)
+        if not line or line.strip() == b"data: [DONE]":
+            raise ProviderError("云端流中断，未收到完整回答")
+        if monotonic() > deadline or size > 4194304 or len(line) > 1048576:
+            raise ProviderError("云端流超过时间或大小限制")
+        if not line.startswith(b"data:"):
+            continue
+        event = json.loads(line[5:])
+        if not isinstance(event, dict):
+            raise ProviderError("云端事件格式异常")
+        kind = event.get("type")
+        if kind == "response.output_text.delta":
+            part = event.get("delta")
+            if not isinstance(part, str) or len(text)+len(part) > 16000 or key in text+part:
+                raise ProviderError("云端流内容无效")
+            text += part
+            # Retain any suffix that could be a partial credential across two events.
+            end = len(text)
+            for length in range(min(len(key)-1, len(text)-sent), 0, -1):
+                if text.endswith(key[:length]):
+                    end -= length
+                    break
+            if delta and end > sent:
+                delta(text[sent:end])
+                sent = end
+        elif kind == "response.output_item.done":
+            items.append(event.get("item"))
+        elif kind == "response.completed":
+            result = event.get("response")
+            if not isinstance(result, dict):
+                raise ProviderError("云端未返回完整响应")
+            if not result.get("output"):
+                result["output"] = items
+            return result
+        elif kind in ("response.failed", "error", "response.incomplete"):
+            raise ProviderError("云端生成未完成，请检查输出上限或网关状态")
+
+
+def request(profile, path, payload=None, timeout=18, *, delta=None):
     gateway = profile.get("_gateway") if profile["protocol"] == "responses" else None
     url = endpoint(profile["base"], gateway)
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    stream = bool(payload and payload.get("stream"))
+    if stream:
+        headers["Accept"] = "text/event-stream"
+    deadline = monotonic()+timeout
     if profile["protocol"] == "anthropic":
         headers.update({"x-api-key": profile["key"], "anthropic-version": "2023-06-01"})
     else:
@@ -99,24 +146,41 @@ def request(profile, path, payload=None, timeout=18):
         conn = http.client.HTTPConnection(url.hostname, url.port, timeout=timeout)
     else:
         conn = PublicHTTPS(url.hostname, url.port, timeout=timeout, context=ssl.create_default_context())
+    stage = "连接或发送请求"
     try:
         conn.request("POST" if payload else "GET", url.path + path,
                      json.dumps(payload).encode() if payload else None, headers)
+        stage = "等待响应头"
         with conn.getresponse() as response:
             code = response.status
             if code != 200:
                 hint = {401: "密钥无效", 403: "无权限", 404: "请核对接口路径和模型",
                         429: "限流或额度不足"}.get(code, "请核对端点、模型和协议")
                 raise ProviderError(f"云端 HTTP {code}，{hint}")
-            raw = response.read(1048577)
-            if len(raw) > 1048576:
-                raise ProviderError("云端响应过大")
-            result = json.loads(raw)
+            stage = "读取响应正文"
+            if stream and "text/event-stream" in response.getheader("Content-Type",""):
+                stage = "等待流式事件"
+                result = read_events(response, profile["key"], delta, deadline)
+            else:
+                raw = response.read(1048577)
+                if len(raw) > 1048576:
+                    raise ProviderError("云端响应过大")
+                result = json.loads(raw)
             if not isinstance(result, dict) or profile["key"] in json.dumps(result, ensure_ascii=False):
                 raise ProviderError("云端响应无效")
             return result
     except ProviderError:
         raise
+    except (TimeoutError, socket.timeout):
+        raise ProviderError(f"云端{stage}超时（{timeout:g} 秒），请稍后重试或缩短问题") from None
+    except socket.gaierror:
+        raise ProviderError("云端域名解析失败，请检查地址和 DNS") from None
+    except ssl.SSLError:
+        raise ProviderError("云端 TLS 握手或证书校验失败") from None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ProviderError("云端响应不是有效的 JSON，请检查网关和接口协议") from None
+    except (ConnectionError, http.client.IncompleteRead):
+        raise ProviderError(f"云端{stage}时连接失败或中断") from None
     except (OSError, ValueError, http.client.HTTPException, RecursionError):
         raise ProviderError("云端连接或响应异常，请检查网络、证书和接口") from None
     finally:
@@ -126,21 +190,28 @@ def request(profile, path, payload=None, timeout=18):
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
-def complete(profile, system, messages, timeout=18):
-    payload = {"model": profile["model"], "max_tokens": 1536}
+def complete(profile, system, messages, timeout=18, *, max_tokens=1536, delta=None):
+    payload = {"model": profile["model"], "max_tokens": max_tokens}
     try:
         if profile["protocol"] == "responses":
             payload = dict(model=profile["model"], instructions=system, input=messages,
-                           max_output_tokens=1536, store=False, stream=False)
+                           max_output_tokens=max_tokens, store=False, stream=False)
             effort = profile.get("effort")
             if effort:
                 payload["reasoning"] = {"effort": effort}
-                payload["max_output_tokens"] = 4096
-            result = request(profile, "/responses", payload, timeout)
+                payload["max_output_tokens"] = max(4096, max_tokens)
+            if profile.get("_gateway") and profile["base"] == profile["_gateway"]["base"] and timeout >= 80:
+                payload["stream"] = True
+                result = request(profile, "/responses", payload, timeout, delta=delta)
+            else:
+                result = request(profile, "/responses", payload, timeout)
             reasoning = result.get("reasoning")
             if effort and isinstance(reasoning, dict) and reasoning.get("effort", effort) != effort:
                 raise ProviderError("网关返回的推理档位不同，请改用默认档")
             if result.get("status", "completed") != "completed":
+                details = result.get("incomplete_details")
+                if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
+                    raise ProviderError("回答达到输出上限，请分段提问或降低推理强度")
                 raise ProviderError("Responses 未完成回答")
             text = "\n".join(part["text"] for item in result["output"] if item["type"] == "message"
                              for part in item["content"] if part["type"] == "output_text")

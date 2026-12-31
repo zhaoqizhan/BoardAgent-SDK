@@ -10,9 +10,25 @@ function notice(message){
   $("notice").textContent=message;$("notice").hidden=false;
   clearTimeout(lastError);lastError=setTimeout(()=>$("notice").hidden=true,5000)
 }
-async function api(path,data){
+async function api(path,data,progress){
   const timeout=path==="ask"?140000:path==="providers"?25000:14000;
   const res=await fetch("/api/"+path,{method:data?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(timeout)});
+  if(res.headers.get("Content-Type")?.startsWith("application/x-ndjson")){
+    const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending="";
+    while(true){
+      const chunk=await reader.read();
+      if(chunk.done)throw Error("连接中断，未收到完整回答");
+      const lines=(pending+chunk.value).split("\n");
+      pending=lines.pop();
+      for(const line of lines){
+        const event=JSON.parse(line);
+        if(event.error)throw Error(event.error);
+        if(event.result)return event.result;
+        if(event.delta)progress(event.delta)
+      }
+    }
+  }
   const value=await res.json();
   if(!res.ok){if(res.status===401)signOut();throw Error(value.error||"请求失败")}
   return value
@@ -136,6 +152,8 @@ function show(r){
   }else if(r.kind==="diagnosis"||r.kind==="agent"){
     const m=r.metrics;
     el.append(row("规划方式",m.source));
+    if(m.runtime)el.append(row("运行时",m.runtime));
+    if(m.hardware_verdict)el.append(row("已执行项判定",m.hardware_verdict));
     if(m.skill){
       actions.prepend(btn("复用技能",async()=>{
         if(r.kind==="agent")return previewSkill(m.skill);
@@ -149,9 +167,10 @@ function show(r){
         a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
       }))
     }
-    if(m.analysis)el.append(node("h3",r.kind==="agent"&&!m.interpreted?"工具摘要":"模型解读"),node("p",m.analysis));
+    if(m.analysis)el.append(node("h3",r.verdict==="ANSWERED"?"模型回答":r.kind==="agent"&&!m.interpreted?"工具摘要":"模型解读"),node("p",m.analysis,"analysis"));
     if(m.development)renderAttempts({metrics:m.development,run_id:r.run_id},el);
-    el.append(node("h3","板端判定"));
+    if(Object.keys(r.checks).length)el.append(node("h3","板端判定"));
+    else if(r.kind==="agent")el.append(node("p","本次没有板端测试结果。"));
     for(const [name,[level,detail]] of Object.entries(r.checks))el.append(row((m.catalog?.[name]||name)+" · "+level,detail));
     el.append(node("h3","执行过程"));
     for(const t of m.trace)el.append(row(t.seconds+" s · "+t.title,t.detail||""));
@@ -200,7 +219,13 @@ async function compare(){
   try{await refresh();const last=runs.find(r=>r.kind==="health");if(last)confirmCheck(last);else notice("请先运行一次体检")}catch(e){notice(e.message)}
 }
 $("test").onclick=()=>confirmCheck(null);$("compare").onclick=compare;
-let previous=[],turns=[],asking=false,config;
+let previous=[],turns=[],discussionTurns=[],asking=false,config;
+$("discussion").onchange=()=>{
+  const enabled=$("discussion").checked;
+  $("message").placeholder=enabled?"输入方案问题或追问":"输入指令，如「检查内存」";
+  $("suggest").hidden=enabled;
+  if(!enabled)discussionTurns=[];
+};
 let pending=JSON.parse(sessionStorage.getItem("pendingPlan")||"null");
 function rememberPlan(plan){
   pending=plan;
@@ -212,17 +237,34 @@ function rememberPlan(plan){
 async function ask(q){
   if(!q||asking)return;
   say(q,"question");
-  if(/^(查看)?(外设|设备列表)$/.test(q))return view("devices");
+  const discussion=$("discussion").checked;
+  if(!discussion&&/^(查看)?(外设|设备列表)$/.test(q))return view("devices");
   asking=true;
   const input=$("message"),caption=$("engine");
-  input.disabled=$("switcher").disabled=$("current").disabled=true;caption.textContent="正在查询…";
+  input.disabled=$("discussion").disabled=$("switcher").disabled=$("current").disabled=true;
+  caption.textContent=discussion?"正在讨论…":"正在查询…";
   try{
-    const r=await api("ask",{question:q,previous,turns,revision:config.revision,pending,interactive:true});
+    let preview=null;
+    const r=await api("ask",discussion?
+      {question:q,revision:config.revision,discussion,discussion_turns:discussionTurns,stream:true}:
+      {question:q,previous,turns,revision:config.revision,pending,interactive:true,stream:true},part=>{
+        const chat=$("chat"),follow=chat.scrollHeight-chat.clientHeight-chat.scrollTop<50;
+        if(!preview){
+          preview=node("div","","answer");chat.append(preview);
+          $("discussion").checked=true;$("discussion").onchange()
+        }
+        caption.textContent="生成中…";preview.textContent+=part;
+        if(follow)chat.scrollTop=chat.scrollHeight
+      });
     previous=r.tools.filter(t=>t!=="trend").slice(0,3);
-    if(r.cloud)turns=[...turns,{user:q,assistant:Array.from(r.answer).slice(0,1200).join("")}].slice(-3);
+    const turn={user:q,assistant:Array.from(r.answer).slice(0,1200).join("")};
+    if(r.discussion){
+      $("discussion").checked=true;$("discussion").onchange();
+      discussionTurns=[...discussionTurns,turn].slice(-3)
+    }else if(r.cloud)turns=[...turns,turn].slice(-3);
     caption.textContent=r.cloud?"云端回答":r.fallback?"已回退":"本地回答";
     if(r.fallback)say(r.fallback+"，本次已回退到本地。","warning");
-    say(r.answer);
+    if(preview)preview.textContent=r.answer;else say(r.answer);
     if(r.cloud&&r.tools.length){
       const data=node("details");
       data.append(node("summary","查看本轮板端观测"),node("pre",Object.values(r.evidence).join("\n")));
@@ -250,8 +292,8 @@ async function ask(q){
     }
     if(r.action==="compare")await compare();
     if(r.action==="history")view("history");
-  }catch(e){caption.textContent="请求未完成";say(e.message)}
-  finally{input.disabled=$("switcher").disabled=$("current").disabled=false;asking=false}
+  }catch(e){caption.textContent="请求未完成";say(e.message);input.value=q}
+  finally{input.disabled=$("discussion").disabled=$("switcher").disabled=$("current").disabled=false;asking=false}
 }
 $("ask").onsubmit=e=>{e.preventDefault();ask($("message").value.trim());$("message").value=""};
 $("suggest").onclick=e=>{if(e.target.tagName==="BUTTON")ask(e.target.textContent)};
@@ -265,7 +307,7 @@ const presets={
   "自定义":""
 };
 function setConfig(data){
-  if(config?.revision!==data.revision){turns=[];previous=[];$("engine").textContent="就绪"}
+  if(config?.revision!==data.revision){turns=[];discussionTurns=[];previous=[];$("engine").textContent="就绪"}
   config={...config,...data};
   const active=config.profiles.find(p=>p.id===config.active);
   $("model-name").textContent=active?modelName(active.model):config.local;
@@ -772,8 +814,13 @@ $("autopilot").onclick=async()=>{
     if(!panel.isConnected)return;
     setConfig(active);code.hidden=!tools.program;
     const model=active.profiles.find(p=>p.id===active.active)?.model||active.local;
-    panel.insertBefore(node("small",model+" · "+(active.mode==="local"?"本地选工具，异常时补查。":"会将目标和观察结果发至云端，编程修正可能发送源码和报错，最多 7 次请求。")),info);
-    bar.append(btn("开始任务",()=>{
+    panel.insertBefore(node("small",model+" · "+(active.mode==="local"?"本地选工具，异常时补查。":"会将目标和观察结果发至云端，编程修正可能发送源码和报错，最多 8 次请求。")),info);
+    bar.append(btn("只讨论",()=>{
+      if(!goal.value.trim())return goal.focus();
+      if(asking)return feedback(info,"上一条消息仍在处理，请稍后重试",true);
+      $("modal").close();$("message").value="";
+      $("discussion").checked=true;$("discussion").onchange();ask(goal.value.trim())
+    }),btn("开始任务",()=>{
       if(!goal.value.trim())return goal.focus();
       const payload={goal:goal.value.trim(),revision:active.revision,allow_code:code.firstChild.checked};
       if(payload.allow_code){

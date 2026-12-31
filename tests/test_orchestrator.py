@@ -26,9 +26,11 @@ class OrchestrationTests(TestCase):
 
     @patch.object(o,"complete")
     def test_dynamic_choice_and_portable_replay(self,model):
-        model.side_effect=['{"tools":["a"]}','{"tools":["b"]}','{"answer":"ok"}']
+        model.side_effect=['{"tools":["a"]}','{"tools":["b"]}','ok']
         r=self.execute()
         self.assertEqual(r["verdict"],"PASS")
+        self.assertEqual(r["metrics"]["analysis"],"ok")
+        self.assertEqual(model.call_count,3)
         self.assertIn("evidence",model.call_args_list[1].args[2][0]["content"])
         with TemporaryDirectory() as tmp:
             path=save(r,Path(tmp))
@@ -38,8 +40,30 @@ class OrchestrationTests(TestCase):
         replay=self.execute(skill=skill)
         self.assertEqual(replay["board"],"two")
         self.assertEqual(replay["verdict"],"PASS")
-        self.assertEqual(model.call_count,2)
+        self.assertEqual(model.call_count,3)
         self.assertEqual(self.tool.call_count,4)
+
+    @patch.object(o.agent,"complete",return_value="设计方案")
+    def test_discussion_does_not_discover(self,model):
+        result=self.execute(goal="用 USB 摄像头做久坐提醒，本轮只讨论设计方案，暂时不操作开发板。",allow_code=True)
+        self.discovery.assert_not_called()
+        self.tool.assert_not_called()
+        self.assertEqual(result["verdict"],"ANSWERED")
+        self.assertNotIn("skill",result["metrics"])
+
+    @patch.object(o,"complete",return_value='{"answer":"先确认目标"}')
+    def test_can_answer_without_tools(self,model):
+        self.assertEqual(self.execute()["verdict"],"ANSWERED")
+        self.tool.assert_not_called()
+
+    @patch.object(o,"complete")
+    def test_timeout_preserves_checks(self,model):
+        model.side_effect=['{"tools":["a"]}',o.ProviderError("响应超时")]
+        result=self.execute()
+        self.assertEqual(result["verdict"],"PARTIAL")
+        self.assertEqual(result["metrics"]["hardware_verdict"],"PASS")
+        self.assertEqual(result["checks"]["a"][1],"evidence")
+        self.assertNotIn("skill",result["metrics"])
 
     @patch.object(o,"complete",return_value='{"tools":["a","shell"]}')
     def test_denied_before_batch(self,model):

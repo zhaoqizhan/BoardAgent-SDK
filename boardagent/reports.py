@@ -36,7 +36,8 @@ def render(result):
         rows += [f'**{result["verdict"]}**　{result["reason"]}', "", "## 执行过程", ""]
         for action in metrics["trace"]:
             rows.append(f'- {action["seconds"]} s · {escape(action["title"])}　{escape(action["detail"])}')
-        rows += ["", "## 实测记录", ""]
+        if result["checks"]:
+            rows += ["", "## 实测记录", ""]
         for name, (level, msg) in result["checks"].items():
             rows.append(f"- {name} · {level}　{escape(msg)}")
         if metrics.get("analysis"):

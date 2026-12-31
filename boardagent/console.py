@@ -15,7 +15,7 @@ import time
 from . import __version__
 from . import regression, autonomy, workbench, hardware, projects
 from . import orchestrator
-from .agent import ask, MODEL
+from .agent import ask, MODEL, history_messages, discussion_only
 from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
 from .probe import collect
@@ -203,7 +203,9 @@ class Console:
             if not isinstance(goal,str) or not 0<len(goal.strip())<=600:
                 raise ValueError()
             self.providers.selection(body.get("revision"))
-            task = dict(goal=goal,revision=body["revision"],allow_code=allow)
+            history_messages(body.get("turns", []))
+            task = dict(goal=goal,revision=body["revision"],allow_code=allow,turns=body.get("turns", []),
+                        discussion=body.get("discussion") is True)
             if allow:
                 language = body.get("language","py")
                 if language not in ("py","c","cpp"):
@@ -224,7 +226,7 @@ class Console:
         if development:
             self.job.update(kind="development", phase="准备开发环境", trace=[])
         if agent_task:
-            self.job.update(kind="agent", phase="发现工具", trace=[])
+            self.job.update(kind="agent", phase="准备任务", trace=[])
         try:
             threading.Thread(target=self._worker, args=(plan, base, diagnostic, development, agent_task), daemon=True).start()
         except RuntimeError:
@@ -338,6 +340,32 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         self.reply(404, {"error": "找不到记录"})
 
+    def stream_discussion(self, app, body):
+        self.send_response(200)
+        self.send_header("Content-Type","application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Connection","close")
+        self.end_headers()
+        self.close_connection = True
+
+        def send(**event):
+            self.wfile.write(json.dumps(event).encode()+b"\n")
+
+        def emit(part):
+            app.providers.selection(body.get("revision"))
+            send(delta=part)
+
+        try:
+            result = ask(app, body, emit)
+        except ProviderError as error:
+            send(error=str(error))
+        except RuntimeError:
+            send(error="正在处理上一条消息，请稍后重试")
+        except (ValueError, KeyError, AttributeError, TypeError):
+            send(error="讨论内容格式无效，请刷新后重试")
+        else:
+            send(result=result)
+
     def do_POST(self):
         if not self.authorized():
             return
@@ -355,6 +383,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/providers":
                 result = app.providers.handle(body)
             elif self.path == "/api/ask":
+                if body.get("stream") is True and (body.get("discussion") is True or
+                                                   discussion_only(body.get("question",""))):
+                    return self.stream_discussion(app, body)
                 result = ask(app, body)
             elif self.path == "/api/regression":
                 result = app.regression(body)
