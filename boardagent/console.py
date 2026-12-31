@@ -52,6 +52,7 @@ class Console:
         self.info = None
         self.workspace = workbench.Workspace(self.root.resolve().parent / "workspace")
         self.job = None
+        self.pending = []
         self.stop_job = threading.Event()
         self.job_lock = threading.Lock()
 
@@ -70,8 +71,14 @@ class Console:
                 self.history.append(metrics(self.info, self.last_cpu, now))
                 self.last_tick = time.monotonic()
                 self.last_cpu = now
+            queued = []
+            for i, item in enumerate(self.pending):
+                task = item.get("development") or item.get("agent_task") or {}
+                queued.append(dict(id=item["job"]["id"], kind=item["job"]["kind"],
+                                   position=i + 1,
+                                   goal=task.get("goal", "") if isinstance(task, dict) else ""))
             return dict(board=self.board, version=__version__, samples=list(self.history), regression=self.job,
-                        inventory=self.info, running=self.action_lock.locked())
+                        queue=queued, inventory=self.info, running=self.action_lock.locked())
 
     def get(self, key):
         if not re.fullmatch("[0-9a-f]{32}", key):
@@ -110,14 +117,25 @@ class Console:
                     raise ValueError()
                 skill = autonomy.validate_skill(prior["metrics"]["skill"])
                 return self._start(None, None, ("", None, skill))
-            if set(body) != {"plan", "baseline"}:
+            if set(body) - {"plan", "baseline", "enqueue"} or not {"plan", "baseline"} <= set(body):
                 raise ValueError()
             plan = regression.validate(body["plan"])
             base = self.get(body["baseline"]) if body["baseline"] is not None else None
             if base and (base["kind"] != "regression" or base["verdict"] != "PASS"
                          or base["metrics"]["plan"]["targets"] != plan["targets"]):
                 raise ValueError()
-            return self._start(plan, base)
+            return self._start(plan, base, enqueue=body.get("enqueue") is True)
+
+    def queue(self, body):
+        if not isinstance(body, dict) or set(body) != {"cancel"}:
+            raise ValueError()
+        key = body["cancel"]
+        with self.job_lock:
+            for i, item in enumerate(self.pending):
+                if item["job"]["id"] == key:
+                    self.pending.pop(i)
+                    return dict(item["job"], queued=False, cancelled=True)
+        raise ValueError()
 
     def diagnose(self, question, revision):
         with self.job_lock:
@@ -153,13 +171,15 @@ class Console:
             self.providers.selection(revision)
             with self.job_lock:
                 return self._start(None, None, development=dict(
-                    project_task=True, goal=goal.strip(), revision=revision))
+                    project_task=True, goal=goal.strip(), revision=revision),
+                                   enqueue=body.get("enqueue") is True)
         if op == "cmake":
             with self.job_lock:
                 if self.action_lock.locked():
                     raise RuntimeError("busy")
                 files = projects.demo(ws) if body.get("demo") is True else projects.sources(ws, body["files"])
-                return self._start(None, None, development=dict(files=files))
+                return self._start(None, None, development=dict(files=files),
+                                   enqueue=body.get("enqueue") is True)
         if op == "list":
             return {"files":ws.listing()}
         if op == "read":
@@ -194,7 +214,8 @@ class Console:
         task = dict(name=name, code=code, goal=goal, repair=repair, revision=revision,
                     application=body.get("application") is True)
         with self.job_lock:
-            return self._start(None, None, development=task)
+            return self._start(None, None, development=task,
+                               enqueue=body.get("enqueue") is True)
 
     def tools(self):
         catalog = orchestrator.discover(self, self.stop_job, lambda: None)
@@ -223,20 +244,31 @@ class Console:
                 code = workbench.check_text(body.get("source",""))
                 task["program"] = dict(language=language,source=code)
         with self.job_lock:
-            return self._start(None,None,agent_task=task)
+            return self._start(None,None,agent_task=task,enqueue=body.get("enqueue") is True)
 
-    def _start(self, plan, base, diagnostic=None, development=None, agent_task=None):
+    def _job(self, plan, diagnostic, development, agent_task, queued=False):
+        job = dict(id=secrets.token_hex(12), running=not queued, queued=queued,
+                   plan=plan, done=0, total=plan["count"] if plan else 0, retry=False)
+        if diagnostic:
+            job.update(kind="diagnosis", phase="排队等待" if queued else "准备诊断", trace=[])
+        if development:
+            job.update(kind="development", phase="排队等待" if queued else "准备开发环境", trace=[])
+        if agent_task:
+            job.update(kind="agent", phase="排队等待" if queued else "准备任务", trace=[])
+        return job
+
+    def _start(self, plan, base, diagnostic=None, development=None, agent_task=None, enqueue=False):
         if time.monotonic() < self.next_run or not self.action_lock.acquire(False):
+            if enqueue:
+                job = self._job(plan, diagnostic, development, agent_task, True)
+                self.pending.append(dict(job=job, plan=plan, base=base,
+                                         diagnostic=diagnostic, development=development,
+                                         agent_task=agent_task))
+                job["position"] = len(self.pending)
+                return job
             raise RuntimeError("busy")
         self.stop_job.clear()
-        self.job = dict(id=secrets.token_hex(12), running=True, plan=plan,
-                        done=0, total=plan["count"] if plan else 0, retry=False)
-        if diagnostic:
-            self.job.update(kind="diagnosis", phase="准备诊断", trace=[])
-        if development:
-            self.job.update(kind="development", phase="准备开发环境", trace=[])
-        if agent_task:
-            self.job.update(kind="agent", phase="准备任务", trace=[])
+        self.job = self._job(plan, diagnostic, development, agent_task)
         try:
             threading.Thread(target=self._worker, args=(plan, base, diagnostic, development, agent_task), daemon=True).start()
         except RuntimeError:
@@ -244,6 +276,23 @@ class Console:
             self.action_lock.release()
             raise
         return self.job
+
+    def _launch_next(self):
+        with self.job_lock:
+            if self.action_lock.locked() or not self.pending:
+                return
+            item = self.pending.pop(0)
+            self.action_lock.acquire()
+            self.stop_job.clear()
+            self.job = dict(item["job"], running=True, queued=False, phase="准备任务")
+            try:
+                threading.Thread(target=self._worker,
+                                 args=(item["plan"], item["base"], item["diagnostic"],
+                                       item["development"], item["agent_task"]),
+                                 daemon=True).start()
+            except RuntimeError:
+                self.action_lock.release()
+                self.job = dict(self.job, running=False, error="排队任务无法启动")
 
     def _worker(self, plan, base, diagnostic, development, agent_task):
         def update(phase, trace):
@@ -280,6 +329,7 @@ class Console:
             with self.job_lock:
                 self.job = dict(self.job, running=False, **final)
                 self.action_lock.release()
+            self._launch_next()
 
     def examine(self, body):
         if (not isinstance(body, dict) or set(body) - {"active", "baseline"}
@@ -385,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
-        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression", "/api/workspace", "/api/hardware", "/api/agent"):
+        if self.path not in ("/api/health", "/api/ask", "/api/providers", "/api/regression", "/api/workspace", "/api/hardware", "/api/agent", "/api/queue"):
             return self.reply(404, {"error": "未知操作"})
         try:
             size = int(self.headers.get("Content-Length", "-1"))
@@ -396,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
             app = self.server.app
             if self.path == "/api/agent":
                 result = app.agent_task(body)
+            elif self.path == "/api/queue":
+                result = app.queue(body)
             elif self.path == "/api/providers":
                 result = app.providers.handle(body)
             elif self.path == "/api/ask":

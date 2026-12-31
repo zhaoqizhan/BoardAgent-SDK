@@ -43,6 +43,31 @@ class ConsoleTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.app.examine({"active": False})
 
+    def test_queue_when_board_is_busy(self):
+        self.app.action_lock.acquire()
+        try:
+            queued = self.app._start(None, None, development={"goal":"queued"}, enqueue=True)
+            self.assertTrue(queued["queued"])
+            with patch("boardagent.console.read_cpu", return_value=(100, 10)):
+                self.assertEqual(self.app.status()["queue"][0]["id"], queued["id"])
+            cancelled = self.app.queue({"cancel": queued["id"]})
+            self.assertTrue(cancelled["cancelled"])
+            with patch("boardagent.console.read_cpu", return_value=(100, 10)):
+                self.assertEqual(self.app.status()["queue"], [])
+        finally:
+            self.app.action_lock.release()
+
+    def test_queue_starts_after_current_job_releases_board(self):
+        self.app.action_lock.acquire()
+        queued = self.app._start(None, None, development={"goal": "queued"}, enqueue=True)
+        self.app.action_lock.release()
+        with patch("boardagent.console.threading.Thread") as thread:
+            self.app._launch_next()
+            thread.assert_called_once()
+            self.assertEqual(self.app.job["id"], queued["id"])
+            self.assertTrue(self.app.job["running"])
+        self.app.action_lock.release()
+
     def test_web(self):
         with Server(("127.0.0.1", 0), Handler) as web:
             web.tls, web.token, web.app = None, b"test-secret", self.app

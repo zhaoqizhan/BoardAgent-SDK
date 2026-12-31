@@ -429,7 +429,10 @@ def ask(app, body, delta=None):
                 return task_reply("未重复启动。\n"+job_status(job), job=job)
             if confirm or explicit_request(q, proposal):
                 try:
-                    started = app.regression(dict(plan=proposal, baseline=None))
+                    request = dict(plan=proposal, baseline=None)
+                    if "排队" in q:
+                        request["enqueue"] = True
+                    started = app.regression(request)
                 except RuntimeError:
                     return task_reply("未启动，板端正忙或处于体检冷却期，请稍后回复“确认开始”。", pending=proposal)
                 return task_reply("已启动只读回归，"+describe(proposal)+"。"

@@ -584,7 +584,7 @@ function planRegression(plan={targets:Object.keys(targets),count:5,interval:2},b
     e.preventDefault();start.disabled=true;
     const request=selection();
     try{
-      const job=await api("regression",{plan:request,baseline:baseline?.run_id||null});
+      const job=await api("regression",{plan:request,baseline:baseline?.run_id||null,enqueue:true});
       rememberPlan(null);
       say("已启动回归 "+job.id.slice(0,8)+" · "+request.targets.map(k=>targets[k]).join("、")+" · "+request.count+" 轮，间隔 "+request.interval+" 秒。");
       if(form.isConnected)$("modal").close();paintJob(job)
@@ -595,7 +595,7 @@ let seenJob="",following="";
 function paintJob(job){
   if(!job)return;
   const dev=job.kind==="development",agentJob=job.kind==="agent",diagnostic=job.kind==="diagnosis"||dev||agentJob;
-  const el=$("job"),signature=[job.id,job.done,job.running,job.stopping,job.phase,job.trace?.length].join("-");
+  const el=$("job"),signature=[job.id,job.done,job.running,job.queued,job.stopping,job.phase,job.trace?.length].join("-");
   if(signature===seenJob)return;
   seenJob=signature;el.hidden=false;el.replaceChildren();
   $("regress").disabled=job.running;
@@ -603,7 +603,14 @@ function paintJob(job){
   $("execute").disabled=$("generate").disabled=job.running;
   $("cmake").disabled=$("demo-build").disabled=job.running;
   const text=node("div"),bar=node("div",null,"buttons");el.append(text,bar);
-  if(job.running){
+  if(job.queued){
+    text.append(node("strong","已排队 · "+(job.kind==="development"?"开发任务":job.kind==="agent"?"Agent 任务":"测试任务")),
+      node("p","当前排队位置 "+(job.position||"未知")+" · "+job.id.slice(0,8)));
+    bar.append(btn("取消排队",async()=>{
+      try{const cancelled=await api("queue",{cancel:job.id});say("已取消排队任务 "+cancelled.id.slice(0,8));el.hidden=true}
+      catch(e){notice(e.message)}
+    }));
+  }else if(job.running){
     following=job.id;
     if(diagnostic){
       text.append(node("strong",(agentJob?"Agent · ":dev?"开发任务 · ":"自主诊断 · ")+(job.stopping?"正在停止":job.phase)),
