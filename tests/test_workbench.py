@@ -65,6 +65,15 @@ class WorkbenchTests(TestCase):
         self.assertIn("42",reply["answer"])
         app.develop.assert_called_with(dict(op="terminal",line="cat x.py"))
 
+    def test_autonomous_application_uses_application_generator(self):
+        task = dict(name="health_monitor.py", code="", goal="实现久坐监控原型",
+                    revision="rev", repair=True, application=True)
+        with patch("boardagent.workbench.generate_application", return_value="print(42)\n") as generate, \
+             patch("boardagent.workbench.execute", return_value=self.ok):
+            result = w.run("dut", self.ws, task, {}, self.providers, Event(), Mock())
+        generate.assert_called_once()
+        self.assertEqual(result["verdict"], "PASS")
+
     @patch("boardagent.workbench.complete", return_value="print(42)")
     @patch("boardagent.workbench.execute")
     def test_generate(self, execute, complete):

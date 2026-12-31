@@ -325,6 +325,18 @@ def ask(app, body, delta=None):
                         observed_at=state["samples"][-1]["time"],
                         elapsed_ms=round(1000*(monotonic()-start)), **data)
 
+        if body.get("interactive") is True and body.get("autonomous") is True:
+            context = body.get("discussion_context", "")
+            if not isinstance(context, str):
+                raise ValueError()
+            goal = (q + ("\n方案上下文\n" + context[:420] if context else ""))[:600]
+            name = "health_monitor.py" if re.search("久坐|用眼|喝水|YOLO|健康", goal, re.I) else "agent_program.py"
+            started = app.develop(dict(op="generate", name=name, goal=goal,
+                                       revision=body.get("revision"), repair=True, application=True))
+            return task_reply("已启动自主开发任务 · "+started["id"][:8]+
+                              "。将生成、隔离运行，并根据报错自动修正，完成后保存源码。", job=started,
+                              autonomous=True)
+
         if job and job.get("kind") in ("diagnosis","development","agent") and re.fullmatch("停止诊断|取消诊断|停止任务|取消任务|停止开发|停止运行", q):
             if job["running"] and body.get("interactive") is True:
                 job = app.regression({"stop":job["id"]})

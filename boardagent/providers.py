@@ -88,12 +88,24 @@ def load_gateway(path):
 def read_events(response, key, delta, deadline):
     size, text, sent = 0, "", 0
     items = []
+    text_done = False
+    def completed():
+        output = [x for x in items if isinstance(x, dict)]
+        if not output and text:
+            output = [dict(type="message", content=[dict(type="output_text", text=text)])]
+        if not output:
+            raise ProviderError("云端流中没有回答内容")
+        return dict(status="completed", output=output)
     while True:
         line = response.readline(1048577)
         size += len(line)
-        if not line or line.strip() == b"data: [DONE]":
+        if not line:
+            if text_done:
+                return completed()
             raise ProviderError("云端流中断，未收到完整回答")
-        if monotonic() > deadline or size > 4194304 or len(line) > 1048576:
+        if line.strip() == b"data: [DONE]":
+            return completed()
+        if monotonic() > deadline or size > 67108864 or len(line) > 8388608:
             raise ProviderError("云端流超过时间或大小限制")
         if not line.startswith(b"data:"):
             continue
@@ -103,7 +115,7 @@ def read_events(response, key, delta, deadline):
         kind = event.get("type")
         if kind == "response.output_text.delta":
             part = event.get("delta")
-            if not isinstance(part, str) or len(text)+len(part) > 16000 or key in text+part:
+            if not isinstance(part, str) or len(text)+len(part) > 32768 or key in text+part:
                 raise ProviderError("云端流内容无效")
             text += part
             # Retain any suffix that could be a partial credential across two events.
@@ -115,6 +127,8 @@ def read_events(response, key, delta, deadline):
             if delta and end > sent:
                 delta(text[sent:end])
                 sent = end
+        elif kind == "response.output_text.done":
+            text_done = True
         elif kind == "response.output_item.done":
             items.append(event.get("item"))
         elif kind == "response.completed":
@@ -190,7 +204,8 @@ def request(profile, path, payload=None, timeout=18, *, delta=None):
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
-def complete(profile, system, messages, timeout=18, *, max_tokens=1536, delta=None):
+def complete(profile, system, messages, timeout=18, *, max_tokens=1536, delta=None,
+             stream_long=True):
     payload = {"model": profile["model"], "max_tokens": max_tokens}
     try:
         if profile["protocol"] == "responses":
@@ -200,7 +215,8 @@ def complete(profile, system, messages, timeout=18, *, max_tokens=1536, delta=No
             if effort:
                 payload["reasoning"] = {"effort": effort}
                 payload["max_output_tokens"] = max(4096, max_tokens)
-            if profile.get("_gateway") and profile["base"] == profile["_gateway"]["base"] and timeout >= 80:
+            if (stream_long and profile.get("_gateway") and
+                    profile["base"] == profile["_gateway"]["base"] and timeout >= 80):
                 payload["stream"] = True
                 result = request(profile, "/responses", payload, timeout, delta=delta)
             else:
@@ -225,7 +241,7 @@ def complete(profile, system, messages, timeout=18, *, max_tokens=1536, delta=No
             payload.update(messages=[dict(role="system", content=system)] + messages)
             result = request(profile, "/chat/completions", payload, timeout)
             text = result["choices"][0]["message"]["content"]
-        if isinstance(text, str) and 0 < len(text.strip()) <= 8000:
+        if isinstance(text, str) and 0 < len(text.strip()) <= 32768:
             return text.strip()
     except (KeyError, IndexError, TypeError):
         pass

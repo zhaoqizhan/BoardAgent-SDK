@@ -237,8 +237,9 @@ function rememberPlan(plan){
 async function ask(q){
   if(!q||asking)return;
   say(q,"question");
-  let discussion=$("discussion").checked;
+  let discussion=$("discussion").checked,leavingDiscussion=false;
   if(discussion&&implementationIntent(q)){
+    leavingDiscussion=true;
     discussion=false;
     $("discussion").checked=false;
     $("discussion").onchange();
@@ -253,7 +254,9 @@ async function ask(q){
     let preview=null;
     const r=await api("ask",discussion?
       {question:q,revision:config.revision,discussion,discussion_turns:discussionTurns,stream:true}:
-      {question:q,previous,turns:[...turns,...discussionTurns].slice(-3),revision:config.revision,pending,interactive:true,stream:true},part=>{
+      {question:q,previous,turns:[...turns,...discussionTurns].slice(-3),revision:config.revision,
+       pending,interactive:true,stream:true,autonomous:leavingDiscussion,
+       discussion_context:discussionTurns.at(-1)?.assistant||""},part=>{
         const chat=$("chat"),follow=chat.scrollHeight-chat.clientHeight-chat.scrollTop<50;
         if(!preview){
           preview=node("div","","answer");chat.append(preview);

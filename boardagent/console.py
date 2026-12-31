@@ -182,7 +182,8 @@ class Console:
         revision = body.get("revision")
         if op == "generate" or repair:
             self.providers.selection(revision)
-        task = dict(name=name, code=code, goal=goal, repair=repair, revision=revision)
+        task = dict(name=name, code=code, goal=goal, repair=repair, revision=revision,
+                    application=body.get("application") is True)
         with self.job_lock:
             return self._start(None, None, development=task)
 

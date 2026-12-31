@@ -57,6 +57,21 @@ class AgentTests(TestCase):
         self.assertIn("workspace", result)
         self.assertNotIn("discussion", result)
 
+    def test_implementation_can_start_autonomous_development(self):
+        self.app.status.return_value["regression"] = None
+        self.app.develop.return_value = {"id":"a"*24, "kind":"development", "running":True}
+        result = agent.ask(self.app, {
+            "question":"好的，现在给我实现",
+            "discussion":True,
+            "interactive":True,
+            "autonomous":True,
+            "revision":"r1",
+            "discussion_context":"先做 YOLO11-Pose 久坐监控原型",
+        })
+        self.app.develop.assert_called_once()
+        self.assertTrue(result["autonomous"])
+        self.assertIn("job", result)
+
     @patch("boardagent.agent.build_opener")
     def test_bad_tool(self, opener):
         data = {"choices": [{"message":{"content":'{"tools":["shell"]}'}}]}

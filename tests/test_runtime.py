@@ -48,6 +48,22 @@ class RuntimeProtocolTests(TestCase):
         self.assertEqual("".join(parts), "第一段")
         self.assertEqual(result["status"], "completed")
 
+    def test_stream_done_sentinel(self):
+        class Response:
+            def __init__(self):
+                events = [
+                    {"type":"response.output_text.delta","delta":"完成"},
+                    {"type":"response.output_text.done","text":"完成"},
+                ]
+                self.lines = iter([("data: "+json.dumps(e,ensure_ascii=False)+"\n").encode()
+                                   for e in events] + [b"data: [DONE]\n"])
+            def readline(self, _):
+                return next(self.lines, b"")
+        parts = []
+        result = runtime_provider_read(Response(), "secret-value", parts.append, 10)
+        self.assertEqual("完成", "".join(parts))
+        self.assertEqual(result["status"], "completed")
+
 
 def runtime_provider_read(response, key, delta, timeout):
     from time import monotonic
