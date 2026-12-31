@@ -194,12 +194,20 @@ def discussion_only(text):
 
 def implementation_intent(text):
     """Detect an explicit transition from design discussion to implementation."""
-    return bool(re.search(
+    if discussion_only(text):
+        return False
+    return (bool(re.search(
         r"^(?:好|好的|可以|行|确定)?[，,、 ]*"
         r"(?:(?:现在|接下来|然后|下一步)[，,、 ]*)?"
         r"(?:开始|继续|帮我|给我)?[，,、 ]*"
-        r"(?:实现|开发|编写|生成|落地|构建|运行)(?:一下|吧|程序|代码|工程)?[。！!？? ]*$",
+        r"(?:实现|开发|编写|生成|落地|构建|运行)(?:一下|吧|程序|代码|工程|项目)?[。！!？? ]*$",
         text.strip(), re.I))
+        or bool(re.search(
+            r"(?:开始任务|开始(?:开发|实现|执行|测试|构建)|"
+            r"生成(?:项目|工程|程序|代码)|"
+            r"(?:帮我|请帮我|给我)(?:实现|开发|生成|创建)|"
+            r"(?:进行|执行|开始)(?:自测|自动测试)|部署并测试)",
+            text.strip(), re.I)))
 
 
 def discuss(profile, question, turns, delta=None):
@@ -330,15 +338,19 @@ def ask(app, body, delta=None):
             if not isinstance(context, str):
                 raise ValueError()
             goal = (q + ("\n方案上下文\n" + context[:420] if context else ""))[:600]
-            if body.get("project") is True:
+            project_requested = body.get("project") is True or (
+                bool(context) and re.search("开始任务|开始开发", q, re.I))
+            if project_requested:
                 started = app.develop(dict(op="project", goal=goal,
-                                           revision=body.get("revision")))
+                                           revision=body.get("revision"),
+                                           enqueue="排队" in q))
                 return task_reply("已启动自主工程开发 · "+started["id"][:8]+
                                   "。将生成多文件清单、运行 self-test，并根据报错自动修正。", job=started,
                                   autonomous=True, project=True)
             name = "health_monitor.py" if re.search("久坐|用眼|喝水|YOLO|健康", goal, re.I) else "agent_program.py"
             started = app.develop(dict(op="generate", name=name, goal=goal,
-                                       revision=body.get("revision"), repair=True, application=True))
+                                       revision=body.get("revision"), repair=True,
+                                       application=True, enqueue="排队" in q))
             return task_reply("已启动自主开发任务 · "+started["id"][:8]+
                               "。将生成、隔离运行，并根据报错自动修正，完成后保存源码。", job=started,
                               autonomous=True)

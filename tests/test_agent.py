@@ -48,6 +48,8 @@ class AgentTests(TestCase):
 
     def test_implementation_leaves_discussion_mode(self):
         self.assertTrue(agent.implementation_intent("好的，现在给我实现"))
+        self.assertTrue(agent.implementation_intent("好的，根据我们的讨论，生成项目，然后自测试"))
+        self.assertTrue(agent.implementation_intent("那你开始任务"))
         self.assertFalse(agent.implementation_intent("本轮只讨论实现方案"))
         result = agent.ask(self.app, {
             "question":"好的，现在给我实现",
@@ -71,6 +73,19 @@ class AgentTests(TestCase):
         self.app.develop.assert_called_once()
         self.assertTrue(result["autonomous"])
         self.assertIn("job", result)
+
+    def test_start_task_after_discussion_uses_project_mode(self):
+        self.app.status.return_value["regression"] = None
+        self.app.develop.return_value = {"id": "b" * 24, "kind": "development", "running": True}
+        result = agent.ask(self.app, {
+            "question": "那你开始任务",
+            "discussion": True,
+            "interactive": True,
+            "autonomous": True,
+            "discussion_context": "设计一个 YOLO11-Pose 久坐监控项目",
+        })
+        self.assertTrue(result["autonomous"])
+        self.assertEqual(self.app.develop.call_args.args[0]["op"], "project")
 
     @patch("boardagent.agent.build_opener")
     def test_bad_tool(self, opener):

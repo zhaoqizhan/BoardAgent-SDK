@@ -220,7 +220,10 @@ async function compare(){
 }
 $("test").onclick=()=>confirmCheck(null);$("compare").onclick=compare;
 let previous=[],turns=[],discussionTurns=[],asking=false,config;
-const implementationIntent=q=>/^(?:好|好的|可以|行|确定)?[，,、 ]*(?:(?:现在|接下来|然后|下一步)[，,、 ]*)?(?:开始|继续|帮我|给我)?[，,、 ]*(?:实现|开发|编写|生成|落地|构建|运行)(?:一下|吧|程序|代码|工程)?[。！!？? ]*$/i.test(q.trim());
+const implementationIntent=q=>!/(?:只讨论|仅讨论|暂不|不要执行|不操作|不调用工具)/i.test(q)&&(
+  /^(?:好|好的|可以|行|确定)?[，,、 ]*(?:(?:现在|接下来|然后|下一步)[，,、 ]*)?(?:开始|继续|帮我|给我)?[，,、 ]*(?:实现|开发|编写|生成|落地|构建|运行)(?:一下|吧|程序|代码|工程|项目)?[。！!？? ]*$/i.test(q.trim())||
+  /(?:开始任务|开始(?:开发|实现|执行|测试|构建)|生成(?:项目|工程|程序|代码)|(?:帮我|请帮我|给我)(?:实现|开发|生成|创建)|(?:进行|执行|开始)(?:自测|自动测试)|部署并测试)/i.test(q.trim())
+);
 $("discussion").onchange=()=>{
   const enabled=$("discussion").checked;
   $("message").placeholder=enabled?"输入方案问题或追问":"输入指令，如「检查内存」";
@@ -256,7 +259,7 @@ async function ask(q){
       {question:q,revision:config.revision,discussion,discussion_turns:discussionTurns,stream:true}:
       {question:q,previous,turns:[...turns,...discussionTurns].slice(-3),revision:config.revision,
        pending,interactive:true,stream:true,autonomous:leavingDiscussion,
-       project:leavingDiscussion&&/(?:完整|工程|多文件)/i.test(q),
+       project:leavingDiscussion&&/(?:完整|工程|项目|多文件|开始任务|开始开发)/i.test(q),
        discussion_context:discussionTurns.at(-1)?.assistant||""},part=>{
         const chat=$("chat"),follow=chat.scrollHeight-chat.clientHeight-chat.scrollTop<50;
         if(!preview){
