@@ -322,7 +322,9 @@ def execute_project(workspace, data, project, stop):
         (stage/"board.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
         for name, code in project["files"].items():
             (stage/valid(name)).write_text(check_text(code), encoding="utf8")
-        return sandbox(stage, ["python3", "-I", "-u", project["entry"]], stop)
+        runner = ("import sys,runpy;sys.path.insert(0,'.');"
+                  "runpy.run_path(%r, run_name='__main__')" % project["entry"])
+        return sandbox(stage, ["python3", "-I", "-u", "-c", runner], stop)
 
 
 def run_project(board, workspace, task, data, providers, stop, update):

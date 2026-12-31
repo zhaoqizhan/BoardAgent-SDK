@@ -92,6 +92,22 @@ class WorkbenchTests(TestCase):
         report = save(result, self.ws.root.parent/"runs")
         self.assertIn("main.py", (report/"report.md").read_text())
 
+    def test_project_self_test_resolves_local_modules_in_isolated_runner(self):
+        self.ws.prepare()
+        project = w.project_payload(json.dumps({
+            "entry": "main.py",
+            "files": {
+                "main.py": "from state import VALUE\nprint(VALUE)\n",
+                "state.py": "VALUE = 7\n",
+            },
+        }))
+        with patch("boardagent.workbench.sandbox", return_value=self.ok) as sandbox:
+            result = w.execute_project(self.ws, {}, project, Event())
+        self.assertEqual(result["exit"], 0)
+        argv = sandbox.call_args.args[1]
+        self.assertEqual(argv[:3], ["python3", "-I", "-u"])
+        self.assertIn("sys.path.insert(0,'.')", argv[-1])
+
     @patch("boardagent.workbench.complete", return_value="print(42)")
     @patch("boardagent.workbench.execute")
     def test_generate(self, execute, complete):
