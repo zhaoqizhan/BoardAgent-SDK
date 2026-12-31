@@ -38,6 +38,7 @@ print(board["model"], board["cpu_online"])</textarea>
 </section>
 <section id="home">
 <div class="readings" id="values"></div>
+<section class="panel camera-panel"><div class="heading"><h2>摄像头预览</h2><div class="devline"><select id="camera-device" aria-label="摄像头设备"><option value="/dev/video74">USB Camera · video74</option><option value="/dev/video75">USB Camera · video75</option></select><button id="camera-toggle" class="primary">开始预览</button></div></div><div class="camera-frame"><img id="camera-image" alt="摄像头预览" hidden><p id="camera-status">点击开始预览，页面将以约 2 帧每秒刷新。</p></div></section>
 <div class="panel chart"><div class="heading"><h2>实时趋势</h2><select id="period" aria-label="趋势时长"><option value="60">近 1 分钟</option><option value="300">近 5 分钟</option><option value="600">近 10 分钟</option></select></div>
 <div class="legend"><span>CPU</span><span>内存</span><span>SoC 温度</span></div>
 <canvas id="chart" role="img" aria-label="CPU、内存百分比及 SoC 温度曲线"></canvas><small id="tick"></small></div>

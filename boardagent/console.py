@@ -11,9 +11,10 @@ import secrets
 import ssl
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
-from . import regression, autonomy, workbench, hardware, projects
+from . import regression, autonomy, workbench, hardware, projects, camera
 from . import orchestrator
 from .agent import (ask, MODEL, history_messages, discussion_only, implementation_intent,
                     project_intent, environment_intent)
@@ -445,8 +446,9 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
-        if self.path in ASSETS:
-            name, mime = ASSETS[self.path]
+        parsed = urlsplit(self.path)
+        if parsed.path in ASSETS:
+            name, mime = ASSETS[parsed.path]
             return self.reply(200, files("boardagent").joinpath("web").joinpath(name).read_bytes(), mime)
         if not self.authorized():
             return
@@ -455,6 +457,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, dict(app.providers.public(), local=MODEL))
         if self.path == "/api/status":
             return self.reply(200, app.status())
+        if parsed.path == "/api/camera/snapshot":
+            device = parse_qs(parsed.query).get("device", ["/dev/video74"])[0]
+            try:
+                return self.reply(200, camera.snapshot(device), "image/jpeg")
+            except camera.CameraError as exc:
+                return self.reply(503, {"error": str(exc)})
         if self.path == "/api/hardware":
             return self.reply(200, hardware.inventory(app.status()["inventory"]))
         if self.path == "/api/tools":

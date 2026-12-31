@@ -91,6 +91,23 @@ function draw(){
     }
   })
 }
+let cameraTimer=null,cameraUrl="";
+async function cameraFrame(){
+  const device=$("camera-device").value;
+  try{
+    const res=await fetch("/api/camera/snapshot?device="+encodeURIComponent(device),{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+    if(!res.ok){const body=await res.json().catch(()=>({}));throw Error(body.error||"摄像头取帧失败")}
+    const url=URL.createObjectURL(await res.blob()),image=$("camera-image"),old=cameraUrl;
+    cameraUrl=url;image.src=url;image.hidden=false;if(old)URL.revokeObjectURL(old);
+    $("camera-status").textContent=device+" · 已连接";
+  }catch(err){$("camera-status").textContent=err.message}
+}
+function toggleCamera(){
+  const button=$("camera-toggle");
+  if(cameraTimer){clearInterval(cameraTimer);cameraTimer=null;button.textContent="开始预览";$("camera-status").textContent="预览已停止";return}
+  cameraFrame();cameraTimer=setInterval(cameraFrame,500);button.textContent="停止预览";
+}
+$("camera-toggle").onclick=toggleCamera;
 $("period").onchange=draw;window.addEventListener("resize",draw);
 function paint(){
   const s=statusData,x=s.inventory,v=s.samples.at(-1),root=x.filesystems["/"];
