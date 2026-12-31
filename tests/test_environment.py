@@ -1,5 +1,6 @@
 from unittest import TestCase
 from unittest.mock import Mock, patch
+import sys
 
 from boardagent import environment
 
@@ -48,3 +49,29 @@ class EnvironmentTests(TestCase):
         commands = [call.args[0] for call in process.call_args_list]
         self.assertTrue(all(command[:3] == ["sudo", "-n", str(helper)] for command in commands))
         self.assertIn("install-python", result["metrics"]["environment"]["root_actions"][0]["action"])
+
+    def test_npu_smoke_reports_output_shapes(self):
+        fake = Mock()
+        fake.load_rknn.return_value = 0
+        fake.init_runtime.return_value = 0
+        fake.inference.return_value = [Mock(shape=(1, 3, 4, 4))]
+        frame = object()
+        fake_numpy = Mock()
+        fake_numpy.expand_dims.return_value = frame
+        fake_cv2 = Mock()
+        fake_cv2.VideoCapture.return_value.isOpened.return_value = True
+        fake_cv2.VideoCapture.return_value.read.return_value = (True, frame)
+        fake_cv2.resize.return_value = frame
+        fake_cv2.cvtColor.return_value = frame
+        with patch("boardagent.environment.Path.exists", return_value=True), patch.dict(sys.modules, {
+            "cv2": fake_cv2, "numpy": fake_numpy,
+            "rknnlite.api": Mock(RKNNLite=Mock(return_value=fake))
+        }):
+            import cv2
+            cv2.VideoCapture.return_value.isOpened.return_value = True
+            cv2.VideoCapture.return_value.read.return_value = (True, frame)
+            cv2.resize.return_value = frame
+            cv2.cvtColor.return_value = frame
+            result = __import__("boardagent.environment", fromlist=["npu_smoke"]).npu_smoke("model.rknn")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["outputs"], [[1, 3, 4, 4]])

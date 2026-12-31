@@ -38,6 +38,37 @@ def inspect(root=Path("/")):
                 python=shutil.which("python3"))
 
 
+def npu_smoke(model):
+    started = time.monotonic()
+    try:
+        import cv2
+        import numpy as np
+        from rknnlite.api import RKNNLite
+        device = next((name for name in ("/dev/video74", "/dev/video75")
+                       if Path(name).exists()), None)
+        if not device:
+            return dict(ok=False, error="USB 摄像头节点不存在")
+        camera = cv2.VideoCapture(device, cv2.CAP_V4L2)
+        opened = camera.isOpened()
+        ok, frame = camera.read() if opened else (False, None)
+        camera.release()
+        if not ok:
+            return dict(ok=False, error="摄像头无法取帧", device=device)
+        runtime = RKNNLite()
+        load = runtime.load_rknn(model)
+        init = runtime.init_runtime()
+        if load != 0 or init != 0:
+            runtime.release()
+            return dict(ok=False, error="RKNN 初始化失败", load=load, init=init)
+        image = cv2.cvtColor(cv2.resize(frame, (640, 640)), cv2.COLOR_BGR2RGB)
+        output = runtime.inference(inputs=[np.expand_dims(image, 0)])
+        runtime.release()
+        return dict(ok=bool(output), device=device, seconds=round(time.monotonic() - started, 3),
+                    outputs=[list(item.shape) for item in output] if output else [])
+    except Exception as exc:
+        return dict(ok=False, error=type(exc).__name__ + ": " + str(exc)[:300])
+
+
 def run(app, task, stop, update):
     result = record(app.board, "local", "environment")
     started = time.monotonic()
@@ -61,8 +92,11 @@ def run(app, task, stop, update):
         else:
             if any(name in missing for name in ("cv2", "numpy")):
                 actions.append("install-python")
+            if "rknnlite" in missing:
+                actions.append("install-rknn")
             if not data["models"]:
                 actions.append("prepare-model-dir")
+                actions.append("seed-pose-model")
             for action in actions:
                 if stop.is_set():
                     break
@@ -79,13 +113,21 @@ def run(app, task, stop, update):
             refreshed = inspect()
             data.update(refreshed)
             missing = [name for name, present in data["python_modules"].items() if not present]
+    required_missing = [name for name in ("cv2", "numpy", "rknnlite")
+                        if not data["python_modules"].get(name)]
+    optional_missing = [name for name in ("ultralytics",)
+                        if not data["python_modules"].get(name)]
+    if not required_missing and data["models"]:
+        data["npu_smoke"] = npu_smoke(data["models"][0])
     if not data["video_devices"]:
         reason = "未发现视频节点"
         verdict = "BLOCKED"
-    elif missing or not data["models"]:
+    elif required_missing or not data["models"]:
         commands = []
-        if missing:
+        if required_missing:
             commands.append("sudo apt-get install -y python3-pip python3-opencv python3-numpy")
+        if "rknnlite" in required_missing:
+            commands.append("sudo /usr/local/sbin/boardagent-env install-rknn")
         if not data["models"]:
             commands.append("把 YOLO11-Pose 的 .rknn 或 .pt 文件放入 /userdata/BoardAgent/models")
         data["recommended_actions"] = commands
@@ -93,8 +135,13 @@ def run(app, task, stop, update):
             data["recommended_actions"].insert(0, data["root_error"])
         reason = "摄像头已发现，但仍缺少依赖或模型。需要执行环境准备动作"
         verdict = "WARN"
+    elif not data.get("npu_smoke", {}).get("ok"):
+        reason = "依赖和模型已发现，但 NPU smoke test 未通过"
+        verdict = "WARN"
     else:
-        reason = "摄像头、Python 依赖、RKNN 运行库和模型均已发现"
+        reason = "摄像头、Python 依赖、RKNN 运行库、模型和 NPU 推理均已验证"
+        if optional_missing:
+            reason += "，缺少可选转换组件 " + "、".join(optional_missing)
         verdict = "PASS"
     step("环境准备结论", reason)
     return dict(result, verdict=verdict, reason=reason,

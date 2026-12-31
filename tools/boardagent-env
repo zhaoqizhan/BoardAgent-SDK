@@ -7,6 +7,16 @@ case "${1-}" in
     /usr/bin/apt-get update
     /usr/bin/apt-get install -y python3-pip python3-opencv python3-numpy
     ;;
+  install-rknn)
+    /usr/bin/python3 -m pip install rknn-toolkit-lite2
+    ;;
+  seed-pose-model)
+    src=/usr/models_and_camParas/raw_multi_16_yolov8n_pose_v4.rknn
+    test -f "$src"
+    /usr/bin/install -m 0640 "$src" /userdata/BoardAgent/models/yolov8n-pose.rknn
+    owner=$(/usr/bin/stat -c '%U:%G' /userdata/BoardAgent 2>/dev/null || echo forlinx:forlinx)
+    /usr/bin/chown "$owner" /userdata/BoardAgent/models/yolov8n-pose.rknn
+    ;;
   prepare-model-dir)
     owner=$(/usr/bin/stat -c '%U:%G' /userdata/BoardAgent 2>/dev/null || echo forlinx:forlinx)
     /usr/bin/install -d -m 0750 /userdata/BoardAgent/models
