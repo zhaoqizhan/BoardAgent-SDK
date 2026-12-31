@@ -220,11 +220,11 @@ async function compare(){
 }
 $("test").onclick=()=>confirmCheck(null);$("compare").onclick=compare;
 let previous=[],turns=[],discussionTurns=[],asking=false,config;
+const implementationIntent=q=>/^(?:好|好的|可以|行|确定)?[，,、 ]*(?:(?:现在|接下来|然后|下一步)[，,、 ]*)?(?:开始|继续|帮我|给我)?[，,、 ]*(?:实现|开发|编写|生成|落地|构建|运行)(?:一下|吧|程序|代码|工程)?[。！!？? ]*$/i.test(q.trim());
 $("discussion").onchange=()=>{
   const enabled=$("discussion").checked;
   $("message").placeholder=enabled?"输入方案问题或追问":"输入指令，如「检查内存」";
   $("suggest").hidden=enabled;
-  if(!enabled)discussionTurns=[];
 };
 let pending=JSON.parse(sessionStorage.getItem("pendingPlan")||"null");
 function rememberPlan(plan){
@@ -237,7 +237,13 @@ function rememberPlan(plan){
 async function ask(q){
   if(!q||asking)return;
   say(q,"question");
-  const discussion=$("discussion").checked;
+  let discussion=$("discussion").checked;
+  if(discussion&&implementationIntent(q)){
+    discussion=false;
+    $("discussion").checked=false;
+    $("discussion").onchange();
+    turns=[...turns,...discussionTurns].slice(-3);
+  }
   if(!discussion&&/^(查看)?(外设|设备列表)$/.test(q))return view("devices");
   asking=true;
   const input=$("message"),caption=$("engine");
@@ -247,7 +253,7 @@ async function ask(q){
     let preview=null;
     const r=await api("ask",discussion?
       {question:q,revision:config.revision,discussion,discussion_turns:discussionTurns,stream:true}:
-      {question:q,previous,turns,revision:config.revision,pending,interactive:true,stream:true},part=>{
+      {question:q,previous,turns:[...turns,...discussionTurns].slice(-3),revision:config.revision,pending,interactive:true,stream:true},part=>{
         const chat=$("chat"),follow=chat.scrollHeight-chat.clientHeight-chat.scrollTop<50;
         if(!preview){
           preview=node("div","","answer");chat.append(preview);
@@ -280,7 +286,8 @@ async function ask(q){
       $("chat").scrollTop=$("chat").scrollHeight
     }
     if(r.workspace){
-      view("dev");$("goal").value=r.workspace;
+      view("dev");
+      $("goal").value=r.workspace+(discussionTurns.length?"\n\n已有方案上下文\n"+discussionTurns.at(-1).assistant:"");
       $("lang").value=/C\+\+/i.test(q)?"cpp":/C语言|\bC\b/i.test(q)?"c":"py";
       $("goal").focus()
     }

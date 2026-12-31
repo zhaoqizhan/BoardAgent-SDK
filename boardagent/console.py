@@ -15,7 +15,7 @@ import time
 from . import __version__
 from . import regression, autonomy, workbench, hardware, projects
 from . import orchestrator
-from .agent import ask, MODEL, history_messages, discussion_only
+from .agent import ask, MODEL, history_messages, discussion_only, implementation_intent
 from .providers import Profiles, ProviderError, Changed
 from .health import health, validate_history
 from .probe import collect
@@ -383,8 +383,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/providers":
                 result = app.providers.handle(body)
             elif self.path == "/api/ask":
-                if body.get("stream") is True and (body.get("discussion") is True or
-                                                   discussion_only(body.get("question",""))):
+                if body.get("stream") is True and (
+                        (body.get("discussion") is True or discussion_only(body.get("question","")))
+                        and not implementation_intent(body.get("question",""))):
                     return self.stream_discussion(app, body)
                 result = ask(app, body)
             elif self.path == "/api/regression":

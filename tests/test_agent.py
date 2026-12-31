@@ -46,6 +46,17 @@ class AgentTests(TestCase):
         with self.assertRaises(ValueError):
             agent.ask(self.app, {"question":"现在呢","previous":["shell"]})
 
+    def test_implementation_leaves_discussion_mode(self):
+        self.assertTrue(agent.implementation_intent("好的，现在给我实现"))
+        self.assertFalse(agent.implementation_intent("本轮只讨论实现方案"))
+        result = agent.ask(self.app, {
+            "question":"好的，现在给我实现",
+            "discussion":True,
+            "interactive":True,
+        })
+        self.assertIn("workspace", result)
+        self.assertNotIn("discussion", result)
+
     @patch("boardagent.agent.build_opener")
     def test_bad_tool(self, opener):
         data = {"choices": [{"message":{"content":'{"tools":["shell"]}'}}]}

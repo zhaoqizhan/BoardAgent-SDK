@@ -192,6 +192,16 @@ def discussion_only(text):
         r"\b(?:discussion only|do not (?:use tools|touch the board))\b", text, re.I))
 
 
+def implementation_intent(text):
+    """Detect an explicit transition from design discussion to implementation."""
+    return bool(re.search(
+        r"^(?:好|好的|可以|行|确定)?[，,、 ]*"
+        r"(?:(?:现在|接下来|然后|下一步)[，,、 ]*)?"
+        r"(?:开始|继续|帮我|给我)?[，,、 ]*"
+        r"(?:实现|开发|编写|生成|落地|构建|运行)(?:一下|吧|程序|代码|工程)?[。！!？? ]*$",
+        text.strip(), re.I))
+
+
 def discuss(profile, question, turns, delta=None):
     system = ("你是嵌入式系统设计顾问。只用自然语言讨论用户的问题，不生成程序。"
               "没有工具和板端观测，不得声称已操作设备。明确区分设计建议、假设和待验证项。"
@@ -291,7 +301,10 @@ def ask(app, body, delta=None):
     try:
         start = monotonic()
         q = q.strip()
-        if body.get("discussion") is True or discussion_only(q):
+        discussion = body.get("discussion") is True or discussion_only(q)
+        if discussion and implementation_intent(q):
+            discussion = False
+        if discussion:
             revision = body.get("revision")
             mode, profile = app.providers.selection(revision)
             if mode == "local":
@@ -350,8 +363,8 @@ def ask(app, body, delta=None):
                     return task_reply("已启动开发任务 · "+result["id"][:8], job=result)
                 return task_reply((result["output"] or result["error"] or "没有输出")+
                                   f"\n退出码 {result['exit']}")
-        if body.get("interactive") is True and re.search("生成|写个|写一个|编写", q) and re.search(
-                r"脚本|程序|python|C语言|C\+\+", q, re.I):
+        if body.get("interactive") is True and re.search("实现|开发|生成|写个|写一个|编写", q) and re.search(
+                r"实现|开发|脚本|程序|python|C语言|C\+\+", q, re.I):
             if re.match(r"^(?:请|帮我|请帮我)?(?:生成并运行|生成并执行|编写并运行)", q) and not re.search(
                     r"不要|先别|不执行|不运行|[?？]", q):
                 if job and job["running"]:
